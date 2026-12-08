@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -48,6 +49,7 @@ type Agent struct {
 	tools  map[string]Tool
 	specs  []chatTool
 	client *http.Client
+	stuck  atomic.Int32 // tool calls past their timeout that have not returned yet
 }
 
 // NewAgent builds the agent with only the given tools (the allowlist).
@@ -192,14 +194,45 @@ func (a *Agent) runTool(ctx context.Context, ch Chain, tc toolCall) string {
 	if len(args) == 0 {
 		args = json.RawMessage("{}")
 	}
+	if n := a.stuck.Load(); n >= maxStuckTools {
+		return fmt.Sprintf("error: tools are suspended: %d earlier tool calls never returned", n)
+	}
 	tctx, cancel := context.WithTimeout(ctx, a.cfg.ToolTimeout)
 	defer cancel()
-	out, err := t.Run(tctx, ch, args)
-	if err != nil {
-		return "error: " + truncate(err.Error(), a.cfg.MaxToolOut)
+
+	// The tool runs in its own goroutine so that the worker gets control back
+	// when the timeout expires, even if the tool ignores its context (a
+	// syscall blocked on attacker-controlled input does). A tool that has not
+	// returned by then keeps its goroutine: it is counted as stuck until it
+	// returns, and once maxStuckTools are stuck no new tool is started, which
+	// bounds the leak.
+	type result struct {
+		out string
+		err error
 	}
-	return truncate(out, a.cfg.MaxToolOut)
+	done := make(chan result, 1)
+	go func() {
+		out, err := t.Run(tctx, ch, args)
+		done <- result{out, err}
+	}()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			return "error: " + truncate(r.err.Error(), a.cfg.MaxToolOut)
+		}
+		return truncate(r.out, a.cfg.MaxToolOut)
+	case <-tctx.Done():
+		a.stuck.Add(1)
+		go func() {
+			<-done
+			a.stuck.Add(-1)
+		}()
+		return fmt.Sprintf("error: tool %s did not finish within %s: %v", t.Name(), a.cfg.ToolTimeout, tctx.Err())
+	}
 }
+
+// maxStuckTools bounds the tool goroutines left running after their timeout.
+const maxStuckTools = 4
 
 func truncate(s string, max int) string {
 	if len(s) <= max {

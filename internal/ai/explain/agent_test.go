@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -236,6 +237,74 @@ func TestAgentToolTimeoutBecomesToolError(t *testing.T) {
 	msgs := f.requests[1].Messages
 	if got := msgs[len(msgs)-1].Content; !strings.HasPrefix(got, "error:") {
 		t.Fatalf("the tool timeout must reach the model as an error, got %q", got)
+	}
+}
+
+// blockedTool ignores its context, like a tool stuck in a blocking syscall,
+// and returns only when release is closed.
+type blockedTool struct {
+	release chan struct{}
+	started *atomic.Int32
+}
+
+func (blockedTool) Name() string               { return "blocked" }
+func (blockedTool) Description() string        { return "blocked" }
+func (blockedTool) Parameters() map[string]any { return objectSchema(map[string]any{}) }
+func (b blockedTool) Run(context.Context, Chain, json.RawMessage) (string, error) {
+	b.started.Add(1)
+	<-b.release
+	return "late", nil
+}
+
+func TestAgentRunToolReturnsWhenToolIgnoresContext(t *testing.T) {
+	tool := blockedTool{release: make(chan struct{}), started: new(atomic.Int32)}
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			close(tool.release)
+		}
+	}
+	defer release()
+
+	cfg := DefaultAgentConfig()
+	cfg.ToolTimeout = 20 * time.Millisecond
+	a, err := NewAgent(cfg, []Tool{tool})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := callTool("c", "blocked", "{}").ToolCalls[0]
+
+	for i := 1; i <= maxStuckTools; i++ {
+		start := time.Now()
+		got := a.runTool(context.Background(), testChain(), call)
+		if elapsed := time.Since(start); elapsed > time.Second {
+			t.Fatalf("call %d: runTool blocked for %s with a %s tool timeout", i, elapsed, cfg.ToolTimeout)
+		}
+		if !strings.HasPrefix(got, "error:") || !strings.Contains(got, "did not finish") {
+			t.Fatalf("call %d: want a timeout error for the model, got %q", i, got)
+		}
+		if n := a.stuck.Load(); n != int32(i) {
+			t.Fatalf("call %d: stuck=%d, want %d", i, n, i)
+		}
+	}
+
+	// With maxStuckTools stuck, no new tool goroutine is started.
+	if got := a.runTool(context.Background(), testChain(), call); !strings.Contains(got, "suspended") {
+		t.Fatalf("want tools suspended, got %q", got)
+	}
+	if n := tool.started.Load(); n != maxStuckTools {
+		t.Fatalf("started=%d, want %d: a suspended call must not run the tool", n, maxStuckTools)
+	}
+
+	// Once the stuck tools return, the counter goes back to zero.
+	release()
+	deadline := time.Now().Add(5 * time.Second)
+	for a.stuck.Load() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("stuck=%d after the tools returned", a.stuck.Load())
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 
