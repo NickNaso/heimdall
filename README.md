@@ -484,11 +484,14 @@ To cut a release:
 
 1. Move the `[Unreleased]` entries of `CHANGELOG.md` under a new `[X.Y.Z] - date`
    section and merge that change to `main`.
-2. Tag the merge commit and push the tag: `git tag -a vX.Y.Z -m "vX.Y.Z" && git push origin vX.Y.Z`.
-3. The [release workflow](.github/workflows/release.yml) tests the code, builds the
-   linux/amd64 and linux/arm64 archives with `SHA256SUMS`, and opens a **draft**
-   release with the changelog section as notes.
-4. Review the draft on GitHub and publish it.
+2. On GitHub, draft a new release: create the tag `vX.Y.Z` on `main`, and leave the
+   notes empty to have them filled from the changelog. Publish it.
+3. The [release workflow](.github/workflows/release.yml) starts on publication: it
+   tests the code, builds the linux/amd64 and linux/arm64 archives and attaches
+   them, with `SHA256SUMS`, to the release (a few minutes).
+
+Pushing a tag alone does not start the workflow. Run it by hand (Actions → release →
+Run workflow) for a dry run that builds the archives without touching any release.
 
 Verify a downloaded archive with `sha256sum -c SHA256SUMS --ignore-missing`.
 
