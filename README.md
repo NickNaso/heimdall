@@ -107,3 +107,31 @@ sudo ./bin/heimdall -v                                    # anche statistiche pe
 Flag: `-window`, `-learn`, `-z`, `-alpha`, `-warmup`, `-correlate`, `-queue`, `-quiet`, `-v`.
 
 Test: `go test ./...` (non serve root).
+
+## Cold path: diagnosi delle catene (`heimdall-explain`)
+
+`heimdall -json` scrive su stdout solo gli alert, uno per riga (schema in `internal/alert`,
+segnali con nomi stabili come `new_binary`, `after_novel_exec`). I log vanno su stderr.
+`heimdall-explain` li legge, li raggruppa per catena di processi (`root_pid`) e, quando una
+catena resta ferma per `-settle` (5 s) con punteggio massimo ≥ `-min-score` (5), ne produce
+una diagnosi.
+
+```bash
+sudo ./bin/heimdall -json | ./bin/heimdall-explain                      # report a regole, nessun modello
+sudo ./bin/heimdall -json | ./bin/heimdall-explain -backend ollama \
+     -model llama3.2:3b                                                  # LLM locale via Ollama
+./bin/heimdall-explain -in alerts.jsonl                                  # da file registrato
+```
+
+| Backend | Dove girano i dati | Note |
+|---|---|---|
+| `offline` (default) | sulla macchina | report deterministico: sequenza, gravità, comandi di verifica |
+| `ollama` | sulla macchina (`-ollama-url`, default `127.0.0.1:11434`) | diagnosi in linguaggio naturale; se il modello non risponde, ripiego sul report offline (`-fallback`) |
+
+Disaccoppiamento dall'hot path: il lettore di `heimdall-explain` non si blocca mai (coda
+limitata con scarti contati), quindi la pipe resta drenata e un modello lento non rallenta
+il ring buffer. Le diagnosi passano da un solo worker con coda limitata e timeout (`-timeout`).
+
+I campi degli alert (percorsi, nomi dei processi) possono essere scelti da un attaccante:
+nel prompt stanno in un blocco `<dati>` dichiarato come dato da analizzare, e il campo
+`message` non viene inviato. I `rate_spike` non appartengono a una catena e non vengono spiegati.

@@ -30,9 +30,10 @@ generate: bpf/vmlinux.h
 
 build: generate
 	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o $(BIN) ./cmd/heimdall
+	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bin/heimdall-explain ./cmd/heimdall-explain
 
 run: build
 	sudo ./$(BIN)
 
 clean:
-	rm -f $(BIN) internal/probe/*_bpfel.go internal/probe/*_bpfel.o
+	rm -f $(BIN) bin/heimdall-explain internal/probe/*_bpfel.go internal/probe/*_bpfel.o

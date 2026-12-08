@@ -11,87 +11,34 @@ import (
 	"unsafe"
 
 	"github.com/NickNaso/heimdall/internal/ai"
+	"github.com/NickNaso/heimdall/internal/alert"
 	"github.com/NickNaso/heimdall/internal/probe"
 )
 
-// AlertKind classifica il tipo di anomalia.
-type AlertKind string
-
-const (
-	AlertRateSpike    AlertKind = "rate_spike"    // un programma esegue molto più del solito
-	AlertNovelExec    AlertKind = "novel_exec"    // una singola exec con uno o più segnali di novità
-	AlertNovelConnect AlertKind = "novel_connect" // una connessione in uscita con segnali di novità
+// Alias verso internal/alert, che definisce il formato condiviso con il cold path.
+type (
+	AlertKind = alert.Kind
+	Signal    = alert.Signal
+	Alert     = alert.Alert
 )
 
-// Signal è un indicatore elementare. Un evento può accenderne più d'uno:
-// vengono correlati in un solo alert invece di produrne uno per segnale.
-type Signal uint8
-
 const (
-	SignalNewBinary      Signal = 1 << iota // eseguibile mai visto dopo l'apprendimento
-	SignalSuspiciousPath                    // ...lanciato da un percorso scrivibile/volatile
-	SignalNewLineage                        // coppia padre→figlio mai vista
-	SignalNewDestPort                       // programma che si connette a una porta mai vista
-	SignalAfterNovelExec                    // connessione dalla catena di una novel_exec recente
-	SignalDescendant                        // exec di un discendente di una novel_exec recente
-)
+	AlertRateSpike    = alert.RateSpike
+	AlertNovelExec    = alert.NovelExec
+	AlertNovelConnect = alert.NovelConnect
 
-// Pesi dei segnali nel punteggio. Additivi: un payload (binario nuovo in /tmp
-// con discendenza nuova) vale 1+2+1 = 4; se poi si connette, la novel_connect
-// eredita quel punteggio e aggiunge i propri segnali.
-var signalWeights = [...]struct {
-	sig    Signal
-	weight float64
-	label  string
-}{
-	{SignalNewBinary, 1, "binario nuovo"},
-	{SignalSuspiciousPath, 2, "percorso volatile"},
-	{SignalNewLineage, 1, "discendenza nuova"},
-	{SignalNewDestPort, 1, "porta di destinazione nuova"},
-	{SignalAfterNovelExec, 2, "dopo exec anomala"},
-	{SignalDescendant, 2, "discendente di exec anomala"},
-}
+	SignalNewBinary      = alert.SignalNewBinary
+	SignalSuspiciousPath = alert.SignalSuspiciousPath
+	SignalNewLineage     = alert.SignalNewLineage
+	SignalNewDestPort    = alert.SignalNewDestPort
+	SignalAfterNovelExec = alert.SignalAfterNovelExec
+	SignalDescendant     = alert.SignalDescendant
+)
 
 // Tainter marca un processo come radice di una catena sospetta, così che il
 // kernel propaghi la marcatura ai figli (implementato da probe.Probe).
 type Tainter interface {
 	Taint(pid uint32) error
-}
-
-// Has indica se s contiene tutti i segnali di other.
-func (s Signal) Has(other Signal) bool { return s&other == other }
-
-// Score è la somma dei pesi dei segnali accesi.
-func (s Signal) Score() float64 {
-	var total float64
-	for _, w := range signalWeights {
-		if s.Has(w.sig) {
-			total += w.weight
-		}
-	}
-	return total
-}
-
-func (s Signal) String() string {
-	var b strings.Builder
-	for _, w := range signalWeights {
-		if s.Has(w.sig) {
-			if b.Len() > 0 {
-				b.WriteString(", ")
-			}
-			b.WriteString(w.label)
-		}
-	}
-	return b.String()
-}
-
-// Alert è un'anomalia pronta per l'output. Viene costruita solo quando scatta,
-// quindi le allocazioni delle stringhe non stanno sull'hot path.
-type Alert struct {
-	Kind    AlertKind
-	Score   float64
-	Signals Signal // per novel_exec e novel_connect
-	Message string
 }
 
 // AnalyzerConfig regola finestre, apprendimento, baseline e correlazione.
@@ -276,9 +223,17 @@ func (a *Analyzer) ObserveExec(ev *probe.ExecEvent, now time.Time, emit func(Ale
 			}
 		}
 	}
-	emit(Alert{Kind: AlertNovelExec, Score: score, Signals: sig, Message: fmt.Sprintf(
-		"%s → %s %s [%s]%s (pid=%d ppid=%d uid=%d)",
-		CString(ev.Pcomm[:]), CString(ev.Comm[:]), path, sig, origin, ev.Pid, ev.Ppid, ev.Uid)})
+	al := Alert{
+		Time: now, Kind: AlertNovelExec, Score: score, Signals: sig,
+		Pid: ev.Pid, Ppid: ev.Ppid, Uid: ev.Uid,
+		Parent: CString(ev.Pcomm[:]), Comm: CString(ev.Comm[:]), Path: path,
+	}
+	if descendant {
+		al.RootPid, al.RootPath = ev.RootPid, root.path
+	}
+	al.Message = fmt.Sprintf("%s → %s %s [%s]%s (pid=%d ppid=%d uid=%d)",
+		al.Parent, al.Comm, path, sig, origin, ev.Pid, ev.Ppid, ev.Uid)
+	emit(al)
 }
 
 func (a *Analyzer) remember(pid uint32, r recentExec) {
@@ -330,9 +285,16 @@ func (a *Analyzer) ObserveConnect(ev *probe.ConnectEvent, now time.Time, emit fu
 		}
 		origin = fmt.Sprintf(" ← exec%s %s [%s]", via, rec.path, rec.signals)
 	}
-	emit(Alert{Kind: AlertNovelConnect, Score: score, Signals: sig, Message: fmt.Sprintf(
-		"%s → %s [%s]%s (pid=%d uid=%d)",
-		CString(ev.Comm[:]), DestString(ev), sig, origin, ev.Pid, ev.Uid)})
+	al := Alert{
+		Time: now, Kind: AlertNovelConnect, Score: score, Signals: sig,
+		Pid: ev.Pid, Uid: ev.Uid, Comm: CString(ev.Comm[:]), Dest: DestString(ev),
+	}
+	if correlated {
+		al.RootPid, al.RootPath = key, rec.path
+	}
+	al.Message = fmt.Sprintf("%s → %s [%s]%s (pid=%d uid=%d)",
+		al.Comm, al.Dest, sig, origin, ev.Pid, ev.Uid)
+	emit(al)
 }
 
 // DestString formatta indirizzo e porta; IPv6 tra parentesi quadre.
@@ -363,9 +325,10 @@ func (a *Analyzer) CloseWindow(now time.Time, emit func(Alert)) WindowStats {
 	a.devs = a.rates.Observe(a.counts, a.devs[:0])
 	for i := range a.devs {
 		d := &a.devs[i]
-		emit(Alert{Kind: AlertRateSpike, Score: d.Z, Message: fmt.Sprintf(
-			"%s (uid=%d): %.0f exec nella finestra, attese %.1f±%.1f (z=%.1f)",
-			CString(d.Key.Comm[:]), d.Key.Uid, d.Value, d.Mean, d.Std, d.Z)})
+		comm := CString(d.Key.Comm[:])
+		emit(Alert{Time: now, Kind: AlertRateSpike, Score: d.Z, Uid: d.Key.Uid, Comm: comm,
+			Message: fmt.Sprintf("%s (uid=%d): %.0f exec nella finestra, attese %.1f±%.1f (z=%.1f)",
+				comm, d.Key.Uid, d.Value, d.Mean, d.Std, d.Z)})
 	}
 	for pid, r := range a.recent {
 		if now.Sub(r.at) > a.cfg.Correlate {

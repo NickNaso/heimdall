@@ -6,6 +6,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -26,6 +27,7 @@ type config struct {
 	queue    int
 	window   time.Duration
 	quiet    bool
+	jsonOut  bool
 	verbose  bool
 	analyzer pipeline.AnalyzerConfig
 }
@@ -40,8 +42,13 @@ func parseFlags() (config, error) {
 	flag.Uint64Var(&cfg.analyzer.Baseline.Warmup, "warmup", cfg.analyzer.Baseline.Warmup, "finestre minime prima che una chiave possa generare picchi")
 	flag.DurationVar(&cfg.analyzer.Correlate, "correlate", cfg.analyzer.Correlate, "per quanto una novel_exec resta correlabile con le connessioni dello stesso processo")
 	flag.BoolVar(&cfg.quiet, "quiet", false, "non stampare ogni evento, solo gli alert")
+	flag.BoolVar(&cfg.jsonOut, "json", false, "stdout: solo alert, uno per riga in JSON (per heimdall-explain); implica -quiet")
 	flag.BoolVar(&cfg.verbose, "v", false, "log di debug (statistiche di ogni finestra)")
 	flag.Parse()
+
+	if cfg.jsonOut {
+		cfg.quiet = true // stdout deve restare JSON valido; i log vanno su stderr
+	}
 
 	if cfg.queue <= 0 {
 		return cfg, fmt.Errorf("-queue deve essere > 0")
@@ -121,8 +128,18 @@ func run(cfg config) error {
 	defer window.Stop()
 
 	var alerts uint64
+	enc := json.NewEncoder(w)
+	var encodeErrors uint64
 	emit := func(a pipeline.Alert) {
 		alerts++
+		if cfg.jsonOut {
+			// Gli errori di scrittura restano nel bufio.Writer (rilevati al Flush);
+			// qui arrivano solo errori di serializzazione, contati e mai fatali.
+			if err := enc.Encode(&a); err != nil {
+				encodeErrors++
+			}
+			return
+		}
 		fmt.Fprintf(w, "ALERT %-13s score=%-5.1f %s\n", a.Kind, a.Score, a.Message)
 	}
 	learning := an.Learning(time.Now())
@@ -180,6 +197,7 @@ loop:
 		"dropped_kernel", kdrops,
 		"malformed", src.Stats.Malformed.Load(),
 		"alerts", alerts,
+		"json_encode_errors", encodeErrors,
 		"taint_errors_user", an.TaintErrors(),
 		"taint_errors_kernel", ktaint)
 
