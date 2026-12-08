@@ -16,6 +16,10 @@ const (
 	RateSpike    Kind = "rate_spike"    // a program executes far more than usual
 	NovelExec    Kind = "novel_exec"    // a single exec with one or more novelty signals
 	NovelConnect Kind = "novel_connect" // an outgoing connection with novelty signals
+	// SensorDegraded: one of the sensor's own bounded structures filled up
+	// (e.g. a novelty set started evicting). Detection keeps working, but a
+	// flood of new keys may be in progress.
+	SensorDegraded Kind = "sensor_degraded"
 )
 
 // Signal is an elementary indicator. One event can turn on several of them:

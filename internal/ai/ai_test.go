@@ -166,14 +166,86 @@ func TestNoveltyEmptyKeyIsTrackedLikeAnyOther(t *testing.T) {
 	}
 }
 
-func TestNoveltyReportsFirstSeenAndCapacityOverflow(t *testing.T) {
-	n := NewNovelty[string](2)
+func TestNoveltyReportsFirstSeen(t *testing.T) {
+	n := NewNovelty[string](4)
 	if !n.Observe("a") || n.Observe("a") {
 		t.Fatal("a: new the first time, known afterwards")
 	}
-	n.Observe("b")
-	if n.Observe("c") || n.Overflow() != 1 {
-		t.Fatalf("over capacity: want false and overflow 1, got overflow=%d", n.Overflow())
+	if !n.Observe("b") || n.Len() != 2 || n.Evicted() != 0 {
+		t.Fatalf("b: want new, len 2, no eviction; len=%d evicted=%d", n.Len(), n.Evicted())
+	}
+}
+
+// GHSA-pq9w-hwf3-c2fc: a full set must never report an unseen key as known.
+func TestNoveltyFullSetStillReportsNewKeys(t *testing.T) {
+	const max = 4
+	n := NewNovelty[string](max)
+	for _, k := range []string{"a", "b", "c", "d"} {
+		n.Observe(k)
+	}
+	if !n.Observe("payload") {
+		t.Fatal("full set: a never-seen key must be reported as new")
+	}
+	if n.Observe("payload") {
+		t.Fatal("payload: known once stored")
+	}
+	if n.Len() > max {
+		t.Fatalf("len=%d exceeds the bound %d", n.Len(), max)
+	}
+	if n.Evicted() == 0 {
+		t.Fatal("filling the set must be visible in Evicted")
+	}
+}
+
+func TestNoveltyFloodKeepsDetectingAndStaysBounded(t *testing.T) {
+	const max = 64
+	n := NewNovelty[int](max)
+	for i := 0; i < 100_000; i++ { // the advisory's flood: far more keys than fit
+		if !n.Observe(i) {
+			t.Fatalf("flood key %d: want new", i)
+		}
+		if n.Len() > max {
+			t.Fatalf("len=%d exceeds the bound %d", n.Len(), max)
+		}
+	}
+	if !n.Observe(-1) {
+		t.Fatal("after the flood, a new key must still be reported as new")
+	}
+	if got, want := n.Evicted(), uint64(100_001-n.Len()); got != want {
+		t.Fatalf("evicted=%d, want %d (every key not remembered)", got, want)
+	}
+}
+
+func TestNoveltyKeepsKeysInUse(t *testing.T) {
+	const max = 8
+	n := NewNovelty[int](max)
+	n.Observe(-1) // a legitimate key, used again and again
+	for i := 0; i < 1000; i++ {
+		n.Observe(i)
+		if n.Observe(-1) {
+			t.Fatalf("after %d other keys: a key in steady use must not be evicted", i+1)
+		}
+	}
+}
+
+func TestNoveltyEvictionReportsKeyAgain(t *testing.T) {
+	n := NewNovelty[int](2) // generations of one key
+	n.Observe(1)
+	n.Observe(2) // 1 moves to the old generation
+	n.Observe(3) // 1 is evicted
+	if !n.Observe(1) {
+		t.Fatal("an evicted key must be reported as new again (fail loud)")
+	}
+}
+
+func TestNoveltyObserveZeroAllocWhenRotating(t *testing.T) {
+	n := NewNovelty[int](64)
+	i := 0
+	for ; i < 1000; i++ { // warm up both generations' maps
+		n.Observe(i)
+	}
+	if allocs := testing.AllocsPerRun(1000, func() { n.Observe(i); i++ }); allocs != 0 {
+		t.Fatalf("Observe allocates %v times in steady state", allocs)
 	}
 }
 

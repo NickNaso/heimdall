@@ -41,6 +41,7 @@ func parseFlags() (config, error) {
 	flag.Float64Var(&cfg.analyzer.Baseline.Alpha, "alpha", cfg.analyzer.Baseline.Alpha, "EWMA weight per window, in (0,1]")
 	flag.Uint64Var(&cfg.analyzer.Baseline.Warmup, "warmup", cfg.analyzer.Baseline.Warmup, "minimum windows before a key can raise spikes")
 	flag.DurationVar(&cfg.analyzer.Correlate, "correlate", cfg.analyzer.Correlate, "how long a novel_exec stays open for correlating later events in its chain")
+	flag.IntVar(&cfg.analyzer.MaxNovel, "max-novel", cfg.analyzer.MaxNovel, "entries remembered per novelty set (binaries, lineages, ports); past it the oldest are evicted and alert again")
 	flag.BoolVar(&cfg.quiet, "quiet", false, "print alerts only, not every event")
 	flag.BoolVar(&cfg.jsonOut, "json", false, "stdout: alerts only, one JSON object per line (for heimdall-explain); implies -quiet")
 	flag.BoolVar(&cfg.verbose, "v", false, "debug logs (per-window statistics)")
@@ -143,6 +144,7 @@ func run(cfg config) error {
 		fmt.Fprintf(w, "ALERT %-13s score=%-5.1f %s\n", a.Kind, a.Score, a.Message)
 	}
 	learning := an.Learning(time.Now())
+	var lastEvicted uint64
 
 	var outErr error
 	if !cfg.quiet {
@@ -162,7 +164,14 @@ loop:
 		case now := <-window.C:
 			st := an.CloseWindow(now, emit)
 			slog.Debug("window", "events", st.Events, "keys", st.Keys, "tracked", st.Tracked,
-				"recent", st.Recent, "overflow", st.Overflowed, "taint_errors", st.TaintErrors)
+				"recent", st.Recent, "overflow", st.Overflowed, "evicted", st.Evicted, "taint_errors", st.TaintErrors)
+			if st.Evicted > lastEvicted {
+				// Not a debug detail: evictions mean the novelty sets are full,
+				// possibly because someone is flooding them.
+				slog.Warn("novelty sets full: oldest entries evicted, they will alert again if seen",
+					"evicted_in_window", st.Evicted-lastEvicted, "evicted_total", st.Evicted, "max_novel", cfg.analyzer.MaxNovel)
+				lastEvicted = st.Evicted
+			}
 			if learning && !an.Learning(now) {
 				learning = false
 				slog.Info("learning complete: new binaries, lineages and ports now raise alerts")

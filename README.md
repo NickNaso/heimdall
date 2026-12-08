@@ -201,6 +201,7 @@ sudo ./bin/heimdall [flags]
 | `-alpha` | `0.05` | EWMA weight per window, in (0, 1]. Higher adapts faster. |
 | `-warmup` | `6` | Windows a key must be observed before it can raise a `rate_spike`. |
 | `-correlate` | `2m` | How long a `novel_exec` stays open for correlating later events in its chain. |
+| `-max-novel` | `65536` | Entries remembered per novelty set (binaries, lineages, ports). Past it the oldest are evicted and alert again if seen; the first eviction of each set raises `sensor_degraded`. |
 | `-queue` | `4096` | Capacity of the event channel; when full, events are dropped and counted. |
 | `-quiet` | `false` | Print alerts only, not every event. |
 | `-json` | `false` | Print alerts only, one JSON object per line (implies `-quiet`; logs go to stderr). |
@@ -262,6 +263,7 @@ kernel and user-space layouts cannot drift apart.
 | `rate_spike` | A (program, uid) pair launches far more processes in a window than its EWMA baseline: count ≥ mean + `z`·σ | z-score |
 | `novel_exec` | A single exec turns on at least one novelty signal. All signals of the same exec are merged into one alert. | sum of signal weights |
 | `novel_connect` | An outgoing TCP connection turns on at least one signal. If its chain has an open `novel_exec`, it inherits that score. | signal weights + root's score |
+| `sensor_degraded` | A novelty set filled up and started evicting, also during learning. Detection keeps working (evicted entries alert again), but someone may be flooding the sensor to hide a payload. Once per set. | 9 |
 
 ### Signals
 
@@ -297,14 +299,17 @@ sequenceDiagram
 
 ### Memory bounds
 
-Everything is capped and every overflow is counted, never silent:
+Everything is capped and every overflow is counted, never silent. The novelty sets fail loud:
+when full they forget their oldest entries instead of refusing new ones, so a flood can cause extra
+alerts but can never make a new binary, lineage or port look known. Evictions are logged as warnings.
+
 
 | Structure | Limit |
 |---|---|
 | Ring buffer | 4 MiB (drops counted per CPU in the kernel) |
 | Event channel | `-queue` (4096) |
 | Rate baselines | 16,384 keys |
-| Novelty sets (binaries, lineages, ports) | 65,536 entries each |
+| Novelty sets (binaries, lineages, ports) | `-max-novel` (65,536) entries each, two-generation eviction |
 | Open chains for correlation | 4,096 |
 | Tainted processes (kernel) | 8,192, LRU eviction |
 
