@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/NickNaso/heimdall/internal/alert"
 )
@@ -106,27 +109,78 @@ func (Offline) Explain(_ context.Context, ch Chain) (string, error) {
 				dests = append(dests, a.Dest)
 			}
 		default:
-			fmt.Fprintf(&b, "  - %s\n", a.Message)
+			fmt.Fprintf(&b, "  - %s\n", displaySafe(a.Message))
 		}
 	}
 	fmt.Fprintf(&b, "Severity: %s (highest score %.1f).\n", Severity(ch.MaxScore), ch.MaxScore)
 	b.WriteString("What to check:\n")
 	fmt.Fprintf(&b, "  - chain processes still running: ps -o pid,ppid,user,lstart,cmd --ppid %d -p %d\n", ch.ID, ch.ID)
+	// Paths and addresses were observed on the host and may be chosen by the
+	// attacker: they reach a paste-ready command only through shellQuote, and
+	// never when they contain characters that quoting cannot make safe to show.
 	for _, p := range paths {
-		fmt.Fprintf(&b, "  - origin and fingerprint of the binary: ls -la %q && sha256sum %q\n", p, p)
+		if !pasteSafe(p) {
+			fmt.Fprintf(&b, "  - origin and fingerprint of the binary %s: the path contains control characters or invalid UTF-8, inspect it manually (no command printed)\n",
+				strconv.QuoteToASCII(p))
+			continue
+		}
+		q := shellQuote(p)
+		fmt.Fprintf(&b, "  - origin and fingerprint of the binary: ls -la -- %s && sha256sum -- %s\n", q, q)
 	}
 	for _, d := range dests {
-		fmt.Fprintf(&b, "  - connections to %s: ss -tnp | grep %q\n", d, d)
+		if !pasteSafe(d) {
+			fmt.Fprintf(&b, "  - connections to %s: the address contains control characters or invalid UTF-8, inspect it manually (no command printed)\n",
+				strconv.QuoteToASCII(d))
+			continue
+		}
+		fmt.Fprintf(&b, "  - connections to %s: ss -tnp | grep -F -- %s\n", d, shellQuote(d))
 	}
 	b.WriteString("Possible false positives: installers or builds that run freshly compiled or downloaded temporary binaries.\n")
 	return b.String(), nil
 }
 
+// shellQuote returns s as a single POSIX shell word. Inside single quotes the
+// shell expands nothing ($(...), backticks, $VAR, \), so the only character to
+// handle is the single quote itself: close the quote, add an escaped ', reopen.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// pasteSafe reports whether s can be shown inside a command meant to be copied
+// into a terminal. Control characters (newline, CR, ESC, DEL, C1) could split
+// the command or rewrite what the terminal shows, and invalid UTF-8 could be
+// rendered differently from the bytes that get pasted.
+func pasteSafe(s string) bool {
+	if !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// displaySafe returns s ready for a human-readable report line: unchanged when
+// it is paste-safe, otherwise escaped as an ASCII Go string literal.
+func displaySafe(s string) string {
+	if pasteSafe(s) {
+		return s
+	}
+	return strconv.QuoteToASCII(s)
+}
+
+// ModelOutputWarning heads every report written by a model: the model read
+// attacker-controlled data, so the commands it suggests cannot be escaped and
+// must be read before anything in them is run.
+const ModelOutputWarning = "WARNING: model-generated report. Commands suggested below are untrusted: read each one in full before running it."
+
 func orDash(s string) string {
 	if s == "" {
 		return "-"
 	}
-	return s
+	return displaySafe(s)
 }
 
 // Ollama queries a local model through Ollama's HTTP API (/api/chat).

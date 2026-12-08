@@ -261,6 +261,8 @@ func report(ctx context.Context, cfg config, exp, offline explain.Explainer, ch 
 			return nil
 		}
 		source = offline.Name() + " (fallback)"
+	} else if exp.Name() != offline.Name() {
+		text = explain.ModelOutputWarning + "\n" + text
 	}
 	cnt.explained.Add(1)
 	_, werr := fmt.Fprintf(os.Stdout, "=== Chain pid %d · severity %s · score %.1f · %d alerts · %s ===\n%s\n\n",
