@@ -3,7 +3,10 @@
 // Package probe loads and attaches Heimdall's eBPF programs.
 package probe
 
-//go:generate go tool bpf2go -cc clang -cflags "-O2 -g -Wall -Werror" -target amd64,arm64 -type exec_event -type connect_event heimdall ../../bpf/heimdall.bpf.c -- -I../../bpf
+// Recent kernels are built with -fms-extensions and embed tagged structs and
+// unions as anonymous members; bpftool dumps them into vmlinux.h as
+// "struct foo;" inside a struct body, which only compiles with the same flag.
+//go:generate go tool bpf2go -cc clang -cflags "-O2 -g -Wall -Werror -fms-extensions -Wno-microsoft-anon-tag" -target amd64,arm64 -type exec_event -type connect_event heimdall ../../bpf/heimdall.bpf.c -- -I../../bpf
 
 import (
 	"errors"
