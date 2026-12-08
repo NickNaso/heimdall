@@ -24,6 +24,7 @@ import (
 
 	"github.com/NickNaso/heimdall/internal/ai/explain"
 	"github.com/NickNaso/heimdall/internal/alert"
+	"github.com/NickNaso/heimdall/internal/textsafe"
 )
 
 type config struct {
@@ -233,6 +234,12 @@ func newExplainer(cfg config) (explain.Explainer, error) {
 // report asks for the diagnosis and writes it to stdout. It returns only
 // write errors: a model error is counted and, if enabled, replaced by the
 // offline report.
+// indentBody prefixes every line of a report body with "| ".
+func indentBody(s string) string {
+	s = strings.TrimRight(s, "\n")
+	return "| " + strings.ReplaceAll(s, "\n", "\n| ")
+}
+
 func report(ctx context.Context, cfg config, exp, offline explain.Explainer, ch explain.Chain, cnt *counters) error {
 	if ctx.Err() != nil {
 		return nil
@@ -265,8 +272,12 @@ func report(ctx context.Context, cfg config, exp, offline explain.Explainer, ch 
 		text = explain.ModelOutputWarning + "\n" + text
 	}
 	cnt.explained.Add(1)
+	// The report may quote observed data, and a model can echo the escape
+	// sequences it read: escape everything except line breaks and tabs before
+	// it reaches the terminal. The body is also indented, so that no line of
+	// it can pass for a "=== Chain" header or another program's line.
 	_, werr := fmt.Fprintf(os.Stdout, "=== Chain pid %d · severity %s · score %.1f · %d alerts · %s ===\n%s\n\n",
-		ch.ID, explain.Severity(ch.MaxScore), ch.MaxScore, len(ch.Alerts), source, text)
+		ch.ID, explain.Severity(ch.MaxScore), ch.MaxScore, len(ch.Alerts), source, indentBody(textsafe.Text(text)))
 	if werr != nil {
 		return fmt.Errorf("writing stdout: %w", werr)
 	}
