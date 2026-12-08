@@ -1,6 +1,6 @@
 //go:build linux
 
-// Package pipeline legge gli eventi dal ring buffer e li inoltra agli stage successivi.
+// Package pipeline reads events from the ring buffer and forwards them to the next stages.
 package pipeline
 
 import (
@@ -20,24 +20,24 @@ const (
 	connectEventSize = int(unsafe.Sizeof(probe.ConnectEvent{}))
 )
 
-// Event è un evento decodificato dal ringbuf: Kind dice quale campo è valido.
-// Unione "piatta" passata per valore: niente puntatori, niente allocazioni.
+// Event is an event decoded from the ring buffer: Kind says which field is valid.
+// A "flat" union passed by value: no pointers, no allocations.
 type Event struct {
-	Kind    uint32 // probe.EventExec o probe.EventConnect
+	Kind    uint32 // probe.EventExec or probe.EventConnect
 	Exec    probe.ExecEvent
 	Connect probe.ConnectEvent
 }
 
-// Stats sono i contatori della sorgente, leggibili in modo concorrente.
+// Stats are the source's counters, safe to read concurrently.
 type Stats struct {
 	Received  atomic.Uint64
-	Dropped   atomic.Uint64 // canale pieno: backpressure lato user space
-	Malformed atomic.Uint64 // record troppo corti o di tipo sconosciuto
+	Dropped   atomic.Uint64 // channel full: user-space backpressure
+	Malformed atomic.Uint64 // records too short or of an unknown kind
 }
 
-// Source legge dal ringbuf e pubblica su out senza mai bloccarsi:
-// se out è pieno l'evento viene scartato e contato, così il ringbuf
-// viene drenato e i drop in-kernel restano minimi.
+// Source reads from the ring buffer and publishes to out without ever
+// blocking: if out is full the event is dropped and counted, so the ring
+// buffer keeps draining and kernel-side drops stay minimal.
 type Source struct {
 	rd    *ringbuf.Reader
 	out   chan<- Event
@@ -48,12 +48,12 @@ func NewSource(rd *ringbuf.Reader, out chan<- Event) *Source {
 	return &Source{rd: rd, out: out}
 }
 
-// Run blocca finché il reader non viene chiuso (rd.Close() su cancellazione
-// del context), poi chiude out. Restituisce nil su chiusura regolare.
+// Run blocks until the reader is closed (rd.Close() when the context is
+// cancelled), then closes out. It returns nil on a regular shutdown.
 func (s *Source) Run() error {
 	defer close(s.out)
 
-	// Record riusato: ReadInto riutilizza RawSample, nessuna allocazione per evento.
+	// Reused record: ReadInto reuses RawSample, no allocation per event.
 	var rec ringbuf.Record
 	var ev Event
 	for {
@@ -77,9 +77,9 @@ func (s *Source) Run() error {
 	}
 }
 
-// decode interpreta raw in base al kind iniziale. Le struct sono POD senza
-// padding implicito (vedi bpf/heimdall.h) con layout nativo dell'host: la
-// copia via unsafe equivale a binary.Read senza reflection.
+// decode interprets raw according to its leading kind. The structs are POD
+// with no implicit padding (see bpf/heimdall.h) in the host's native layout:
+// copying through unsafe is equivalent to binary.Read without reflection.
 func decode(raw []byte, ev *Event) bool {
 	if len(raw) < 4 {
 		return false

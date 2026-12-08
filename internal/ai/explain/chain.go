@@ -1,7 +1,7 @@
-// Package explain è il cold path di Heimdall: raggruppa gli alert per catena
-// di processi e ne chiede una diagnosi a un modello (LLM o regole offline).
-// È completamente disaccoppiato dall'hot path: legge gli alert JSON prodotti
-// da `heimdall -json`, quindi un modello lento non rallenta mai il ring buffer.
+// Package explain is Heimdall's cold path: it groups alerts by process chain
+// and asks a model (an LLM or offline rules) for a diagnosis.
+// It is fully decoupled from the hot path: it reads the JSON alerts produced
+// by `heimdall -json`, so a slow model never slows down the ring buffer.
 package explain
 
 import (
@@ -11,34 +11,34 @@ import (
 	"github.com/NickNaso/heimdall/internal/alert"
 )
 
-// Chain è l'insieme degli alert di una stessa catena di processi.
+// Chain is the set of alerts belonging to the same process chain.
 type Chain struct {
-	ID       uint32 // pid della radice
+	ID       uint32 // root pid
 	Alerts   []alert.Alert
 	MaxScore float64
 	First    time.Time
-	Last     time.Time // ricezione dell'ultimo alert (orologio del collector)
+	Last     time.Time // when the last alert was received (collector's clock)
 }
 
-// CollectorConfig regola quando una catena è "chiusa" e merita una diagnosi.
+// CollectorConfig tunes when a chain is "closed" and worth a diagnosis.
 type CollectorConfig struct {
-	Settle    time.Duration // silenzio dopo l'ultimo alert prima di chiudere la catena
-	MinScore  float64       // punteggio massimo minimo perché la catena venga spiegata
-	MaxChains int           // catene aperte contemporaneamente (memoria limitata)
-	MaxAlerts int           // alert conservati per catena
+	Settle    time.Duration // quiet time after the last alert before the chain is closed
+	MinScore  float64       // minimum highest score for the chain to be explained
+	MaxChains int           // chains open at the same time (bounded memory)
+	MaxAlerts int           // alerts kept per chain
 }
 
 func DefaultCollectorConfig() CollectorConfig {
 	return CollectorConfig{Settle: 5 * time.Second, MinScore: 5, MaxChains: 1024, MaxAlerts: 32}
 }
 
-// Collector accumula gli alert per catena. Non è safe per uso concorrente.
+// Collector accumulates alerts per chain. Not safe for concurrent use.
 type Collector struct {
 	cfg    CollectorConfig
 	chains map[uint32]*Chain
 
-	ignored uint64 // alert senza catena (rate_spike)
-	dropped uint64 // alert persi per i limiti di memoria
+	ignored uint64 // alerts without a chain (rate_spike)
+	dropped uint64 // alerts lost to the memory limits
 }
 
 func NewCollector(cfg CollectorConfig) *Collector {
@@ -51,8 +51,8 @@ func NewCollector(cfg CollectorConfig) *Collector {
 	return &Collector{cfg: cfg, chains: make(map[uint32]*Chain)}
 }
 
-// Add assegna l'alert alla sua catena. I rate_spike sono statistici e non
-// appartengono a una catena: vengono contati e ignorati.
+// Add assigns the alert to its chain. rate_spike alerts are statistical and
+// belong to no chain: they are counted and ignored.
 func (c *Collector) Add(a alert.Alert, now time.Time) {
 	id := a.ChainID()
 	if id == 0 {
@@ -79,14 +79,14 @@ func (c *Collector) Add(a alert.Alert, now time.Time) {
 	ch.Alerts = append(ch.Alerts, a)
 }
 
-// Ready restituisce le catene chiuse (nessun alert da almeno Settle) con
-// punteggio sufficiente, in ordine di arrivo, e le rimuove. Le catene chiuse
-// sotto soglia vengono scartate.
+// Ready returns the closed chains (no alert for at least Settle) whose score
+// is high enough, in arrival order, and removes them. Closed chains below
+// the threshold are discarded.
 func (c *Collector) Ready(now time.Time) []Chain {
 	return c.take(func(ch *Chain) bool { return now.Sub(ch.Last) >= c.cfg.Settle })
 }
 
-// Drain chiude tutte le catene aperte (fine input o arresto).
+// Drain closes every open chain (end of input or shutdown).
 func (c *Collector) Drain() []Chain {
 	return c.take(func(*Chain) bool { return true })
 }
@@ -106,9 +106,9 @@ func (c *Collector) take(closed func(*Chain) bool) []Chain {
 	return out
 }
 
-// Open è il numero di catene ancora aperte.
+// Open is the number of chains still open.
 func (c *Collector) Open() int { return len(c.chains) }
 
-// Ignored e Dropped espongono i contatori per i log.
+// Ignored and Dropped expose the counters for logging.
 func (c *Collector) Ignored() uint64 { return c.ignored }
 func (c *Collector) Dropped() uint64 { return c.dropped }

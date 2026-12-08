@@ -1,5 +1,5 @@
-# Build/run in Linux (WSL2 o VM). Richiede: clang, llvm, libbpf-dev, bpftool, Go >= 1.24.
-# Su WSL /usr/sbin/bpftool è un wrapper che rifiuta i kernel Microsoft: preferisci il binario reale.
+# Build/run on Linux (WSL2 or a VM). Requires: clang, llvm, libbpf-dev, bpftool, Go >= 1.25.
+# On WSL /usr/sbin/bpftool is a wrapper that refuses Microsoft kernels: prefer the real binary.
 BPFTOOL ?= $(shell ls /usr/lib/linux-tools/*/bpftool 2>/dev/null | sort -V | tail -n1 || true)
 ifeq ($(BPFTOOL),)
 BPFTOOL := $(shell command -v bpftool 2>/dev/null)
@@ -12,14 +12,14 @@ all: build
 
 check-env:
 	@uname -r
-	@test -r /sys/kernel/btf/vmlinux && echo "BTF: ok" || (echo "BTF: MANCANTE (/sys/kernel/btf/vmlinux)"; exit 1)
+	@test -r /sys/kernel/btf/vmlinux && echo "BTF: ok" || (echo "BTF: MISSING (/sys/kernel/btf/vmlinux)"; exit 1)
 	@clang --version | head -n1
-	@test -n "$(BPFTOOL)" && echo "bpftool: $(BPFTOOL)" || (echo "bpftool: MANCANTE"; exit 1)
-	@test -r /usr/include/bpf/bpf_helpers.h && echo "libbpf headers: ok" || (echo "libbpf-dev: MANCANTE"; exit 1)
+	@test -n "$(BPFTOOL)" && echo "bpftool: $(BPFTOOL)" || (echo "bpftool: MISSING"; exit 1)
+	@test -r /usr/include/bpf/bpf_helpers.h && echo "libbpf headers: ok" || (echo "libbpf-dev: MISSING"; exit 1)
 	@go version
 
 bpf/vmlinux.h:
-	@test -n "$(BPFTOOL)" || { echo "bpftool non trovato"; exit 1; }
+	@test -n "$(BPFTOOL)" || { echo "bpftool not found"; exit 1; }
 	$(BPFTOOL) btf dump file /sys/kernel/btf/vmlinux format c > $@.tmp || { rm -f $@.tmp; exit 1; }
 	mv $@.tmp $@
 

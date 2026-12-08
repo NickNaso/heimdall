@@ -15,7 +15,7 @@ import (
 	"github.com/NickNaso/heimdall/internal/probe"
 )
 
-// Alias verso internal/alert, che definisce il formato condiviso con il cold path.
+// Aliases to internal/alert, which defines the format shared with the cold path.
 type (
 	AlertKind = alert.Kind
 	Signal    = alert.Signal
@@ -35,24 +35,24 @@ const (
 	SignalDescendant     = alert.SignalDescendant
 )
 
-// Tainter marca un processo come radice di una catena sospetta, così che il
-// kernel propaghi la marcatura ai figli (implementato da probe.Probe).
+// Tainter marks a process as the root of a suspicious chain, so that the
+// kernel propagates the mark to its children (implemented by probe.Probe).
 type Tainter interface {
 	Taint(pid uint32) error
 }
 
-// AnalyzerConfig regola finestre, apprendimento, baseline e correlazione.
+// AnalyzerConfig tunes windows, learning, baseline and correlation.
 type AnalyzerConfig struct {
-	// Learn è il periodo iniziale in cui binari, discendenze e porte vengono
-	// solo memorizzati: senza, ogni programma all'avvio sembrerebbe "nuovo".
+	// Learn is the initial period during which binaries, lineages and ports
+	// are only recorded: without it, every program at startup would look "new".
 	Learn    time.Duration
 	Baseline ai.BaselineConfig
-	MaxNovel int // capacità degli insiemi di novità (memoria limitata)
+	MaxNovel int // capacity of the novelty sets (bounded memory)
 
-	// Correlate è per quanto tempo una novel_exec resta "aperta": una
-	// connessione dello stesso processo entro questo intervallo viene correlata.
+	// Correlate is how long a novel_exec stays "open": a connection from the
+	// same chain within this interval is correlated with it.
 	Correlate time.Duration
-	MaxRecent int // processi con novel_exec recente tenuti in memoria
+	MaxRecent int // processes with a recent novel_exec kept in memory
 }
 
 func DefaultAnalyzerConfig() AnalyzerConfig {
@@ -65,8 +65,8 @@ func DefaultAnalyzerConfig() AnalyzerConfig {
 	}
 }
 
-// Le chiavi usano gli array C così come arrivano dal kernel: sono comparabili,
-// quindi fanno da chiave di mappa senza convertire in string.
+// Keys use the C arrays exactly as they come from the kernel: they are
+// comparable, so they work as map keys without converting to string.
 type rateKey struct {
 	Comm [16]int8
 	Uid  uint32
@@ -82,7 +82,7 @@ type destKey struct {
 	Port uint16
 }
 
-// recentExec ricorda una novel_exec per correlarla con le connessioni successive.
+// recentExec remembers a novel_exec to correlate it with later events.
 type recentExec struct {
 	at      time.Time
 	score   float64
@@ -90,9 +90,9 @@ type recentExec struct {
 	path    string
 }
 
-// Analyzer aggrega gli eventi su finestre a cascata (tumbling) e li valuta.
-// Va usato da una sola goroutine: ObserveExec/ObserveConnect per ogni evento,
-// CloseWindow a ogni tick.
+// Analyzer aggregates events over tumbling windows and scores them.
+// Use it from a single goroutine: ObserveExec/ObserveConnect for every event,
+// CloseWindow on every tick.
 type Analyzer struct {
 	cfg      AnalyzerConfig
 	learnEnd time.Time
@@ -104,7 +104,7 @@ type Analyzer struct {
 	lineages *ai.Novelty[lineageKey]
 	dests    *ai.Novelty[destKey]
 
-	recent         map[uint32]recentExec // pid (tgid) della radice → novel_exec recente
+	recent         map[uint32]recentExec // root pid (tgid) → recent novel_exec
 	recentOverflow uint64
 
 	tainter     Tainter
@@ -113,15 +113,15 @@ type Analyzer struct {
 	windowEvents uint64
 }
 
-// SetTainter collega la marcatura nel kernel. Senza, la correlazione resta
-// limitata al singolo pid.
+// SetTainter wires up taint marking in the kernel. Without it, correlation
+// is limited to the single pid.
 func (a *Analyzer) SetTainter(t Tainter) { a.tainter = t }
 
-// TaintErrors conta le marcature nel kernel fallite lato user space.
+// TaintErrors counts the kernel taint operations that failed on the user-space side.
 func (a *Analyzer) TaintErrors() uint64 { return a.taintErrors }
 
-// recentRoot restituisce la novel_exec aperta per la radice indicata, se esiste
-// ed è ancora entro la finestra di correlazione.
+// recentRoot returns the open novel_exec for the given root, if it exists
+// and is still within the correlation window.
 func (a *Analyzer) recentRoot(root uint32, now time.Time) (recentExec, bool) {
 	if root == 0 {
 		return recentExec{}, false
@@ -136,11 +136,11 @@ func (a *Analyzer) recentRoot(root uint32, now time.Time) (recentExec, bool) {
 func NewAnalyzer(cfg AnalyzerConfig, now time.Time) (*Analyzer, error) {
 	switch {
 	case cfg.Learn < 0:
-		return nil, fmt.Errorf("analyzer: learn %v negativo", cfg.Learn)
+		return nil, fmt.Errorf("analyzer: negative learn %v", cfg.Learn)
 	case cfg.Correlate < 0:
-		return nil, fmt.Errorf("analyzer: correlate %v negativo", cfg.Correlate)
+		return nil, fmt.Errorf("analyzer: negative correlate %v", cfg.Correlate)
 	case cfg.MaxRecent <= 0:
-		return nil, fmt.Errorf("analyzer: maxRecent %d deve essere > 0", cfg.MaxRecent)
+		return nil, fmt.Errorf("analyzer: maxRecent %d must be > 0", cfg.MaxRecent)
 	}
 	rates, err := ai.NewBaseline[rateKey](cfg.Baseline)
 	if err != nil {
@@ -158,10 +158,10 @@ func NewAnalyzer(cfg AnalyzerConfig, now time.Time) (*Analyzer, error) {
 	}, nil
 }
 
-// Learning indica se l'analizzatore è ancora nel periodo di apprendimento.
+// Learning reports whether the analyzer is still in its learning period.
 func (a *Analyzer) Learning(now time.Time) bool { return now.Before(a.learnEnd) }
 
-// Observe smista un evento decodificato verso l'handler del suo tipo.
+// Observe dispatches a decoded event to the handler for its kind.
 func (a *Analyzer) Observe(ev *Event, now time.Time, emit func(Alert)) {
 	switch ev.Kind {
 	case probe.EventExec:
@@ -171,8 +171,8 @@ func (a *Analyzer) Observe(ev *Event, now time.Time, emit func(Alert)) {
 	}
 }
 
-// ObserveExec aggiorna la finestra corrente e segnala subito le novità.
-// Prende un puntatore per non copiare i 328 byte dell'evento.
+// ObserveExec updates the current window and reports novelties right away.
+// It takes a pointer to avoid copying the 328-byte event.
 func (a *Analyzer) ObserveExec(ev *probe.ExecEvent, now time.Time, emit func(Alert)) {
 	a.counts[rateKey{Comm: ev.Comm, Uid: ev.Uid}]++
 	a.windowEvents++
@@ -183,22 +183,22 @@ func (a *Analyzer) ObserveExec(ev *probe.ExecEvent, now time.Time, emit func(Ale
 		return
 	}
 
-	// Discendente di una novel_exec ancora aperta (marcatura propagata dal kernel).
+	// Descendant of a novel_exec that is still open (mark propagated by the kernel).
 	var root recentExec
 	descendant := false
 	if ev.RootPid != ev.Pid {
 		root, descendant = a.recentRoot(ev.RootPid, now)
 	}
 	if !newBinary && !newLineage && !descendant {
-		return // caso comune: nessuna stringa costruita
+		return // common case: no string is built
 	}
 
 	var sig Signal
 	path := CString(ev.Filename[:])
 	if newBinary {
 		sig |= SignalNewBinary
-		// Il percorso conta solo se il binario è nuovo: un eseguibile in /tmp
-		// già visto durante l'apprendimento fa parte della normalità dell'host.
+		// The path only counts when the binary is new: an executable in /tmp
+		// already seen during learning is part of the host's normal behaviour.
 		if suspiciousPath(path) {
 			sig |= SignalSuspiciousPath
 		}
@@ -211,11 +211,11 @@ func (a *Analyzer) ObserveExec(ev *probe.ExecEvent, now time.Time, emit func(Ale
 	if descendant {
 		sig |= SignalDescendant
 		score = sig.Score()
-		origin = fmt.Sprintf(" ← radice pid=%d %s", ev.RootPid, root.path)
+		origin = fmt.Sprintf(" ← root pid=%d %s", ev.RootPid, root.path)
 	} else {
-		// Nuova radice: la ricordiamo per la correlazione e la marchiamo nel
-		// kernel, che da qui segue i suoi figli. Un discendente resta invece
-		// legato alla radice originale.
+		// New root: remember it for correlation and mark it in the kernel,
+		// which follows its children from here on. A descendant instead stays
+		// tied to the original root.
 		a.remember(ev.Pid, recentExec{at: now, score: score, signals: sig, path: path})
 		if a.tainter != nil {
 			if err := a.tainter.Taint(ev.Pid); err != nil {
@@ -244,9 +244,9 @@ func (a *Analyzer) remember(pid uint32, r recentExec) {
 	a.recent[pid] = r
 }
 
-// ObserveConnect valuta una connessione TCP in uscita: porta mai vista per quel
-// programma e, soprattutto, connessione da un processo appena segnalato come
-// novel_exec. In quel caso l'alert eredita il punteggio della exec.
+// ObserveConnect scores an outgoing TCP connection: a port never used by
+// that program and, above all, a connection from a chain just reported as
+// novel_exec. In that case the alert inherits the exec's score.
 func (a *Analyzer) ObserveConnect(ev *probe.ConnectEvent, now time.Time, emit func(Alert)) {
 	a.windowEvents++
 	newDest := a.dests.Observe(destKey{Comm: ev.Comm, Port: ev.Dport})
@@ -258,8 +258,8 @@ func (a *Analyzer) ObserveConnect(ev *probe.ConnectEvent, now time.Time, emit fu
 	if newDest {
 		sig |= SignalNewDestPort
 	}
-	// La radice è il processo stesso o, se il kernel l'ha marcato come
-	// discendente, la radice della sua catena.
+	// The root is the process itself or, when the kernel marked it as a
+	// descendant, the root of its chain.
 	key := ev.Pid
 	if ev.RootPid != 0 {
 		key = ev.RootPid
@@ -267,8 +267,8 @@ func (a *Analyzer) ObserveConnect(ev *probe.ConnectEvent, now time.Time, emit fu
 	rec, correlated := a.recentRoot(key, now)
 	if correlated {
 		sig |= SignalAfterNovelExec
-		// Una sola correlazione per catena: le connessioni successive della
-		// stessa radice non ripetono l'alert.
+		// One correlation per chain: later connections from the same root do
+		// not repeat the alert.
 		delete(a.recent, key)
 	}
 	if sig == 0 {
@@ -281,7 +281,7 @@ func (a *Analyzer) ObserveConnect(ev *probe.ConnectEvent, now time.Time, emit fu
 		score += rec.score
 		via := ""
 		if key != ev.Pid {
-			via = fmt.Sprintf(" radice pid=%d", key)
+			via = fmt.Sprintf(" root pid=%d", key)
 		}
 		origin = fmt.Sprintf(" ← exec%s %s [%s]", via, rec.path, rec.signals)
 	}
@@ -297,7 +297,7 @@ func (a *Analyzer) ObserveConnect(ev *probe.ConnectEvent, now time.Time, emit fu
 	emit(al)
 }
 
-// DestString formatta indirizzo e porta; IPv6 tra parentesi quadre.
+// DestString formats address and port; IPv6 in square brackets.
 func DestString(ev *probe.ConnectEvent) string {
 	var addr netip.Addr
 	if ev.Family == 2 { // AF_INET
@@ -308,26 +308,26 @@ func DestString(ev *probe.ConnectEvent) string {
 	return netip.AddrPortFrom(addr, ev.Dport).String()
 }
 
-// WindowStats riassume la finestra appena chiusa.
+// WindowStats summarizes the window just closed.
 type WindowStats struct {
 	Events      uint64 // exec + connect
-	Keys        int    // chiavi distinte nella finestra
-	Tracked     int    // chiavi con baseline
-	Recent      int    // novel_exec ancora aperte per la correlazione
-	Overflowed  uint64 // chiavi ignorate per limite di memoria
-	TaintErrors uint64 // marcature nel kernel fallite (cumulativo)
+	Keys        int    // distinct keys in the window
+	Tracked     int    // keys with a baseline
+	Recent      int    // novel_execs still open for correlation
+	Overflowed  uint64 // keys ignored because of memory limits
+	TaintErrors uint64 // failed kernel taint operations (cumulative)
 }
 
-// CloseWindow valuta i conteggi della finestra contro la baseline, segnala i
-// picchi, scarta le novel_exec scadute e prepara la finestra successiva
-// riusando la mappa (niente riallocazione).
+// CloseWindow scores the window's counts against the baseline, reports
+// spikes, drops expired novel_execs and prepares the next window by reusing
+// the map (no reallocation).
 func (a *Analyzer) CloseWindow(now time.Time, emit func(Alert)) WindowStats {
 	a.devs = a.rates.Observe(a.counts, a.devs[:0])
 	for i := range a.devs {
 		d := &a.devs[i]
 		comm := CString(d.Key.Comm[:])
 		emit(Alert{Time: now, Kind: AlertRateSpike, Score: d.Z, Uid: d.Key.Uid, Comm: comm,
-			Message: fmt.Sprintf("%s (uid=%d): %.0f exec nella finestra, attese %.1f±%.1f (z=%.1f)",
+			Message: fmt.Sprintf("%s (uid=%d): %.0f execs in the window, expected %.1f±%.1f (z=%.1f)",
 				comm, d.Key.Uid, d.Value, d.Mean, d.Std, d.Z)})
 	}
 	for pid, r := range a.recent {
@@ -350,8 +350,8 @@ func (a *Analyzer) CloseWindow(now time.Time, emit func(Alert)) WindowStats {
 	return st
 }
 
-// Prefissi di percorsi scrivibili da chiunque o in memoria: un eseguibile nuovo
-// lanciato da qui è un indicatore classico di payload scaricati o fileless.
+// Prefixes of world-writable or in-memory paths: a new executable launched
+// from here is a classic indicator of downloaded or fileless payloads.
 var suspiciousPrefixes = []string{"/tmp/", "/var/tmp/", "/dev/shm/", "/run/user/", "/dev/fd/", "/proc/self/fd/", "memfd:"}
 
 func suspiciousPath(p string) bool {
@@ -363,7 +363,7 @@ func suspiciousPath(p string) bool {
 	return false
 }
 
-// CString converte un char[] NUL-terminated del kernel (int8 in Go) in string.
+// CString converts a NUL-terminated kernel char[] (int8 in Go) to a string.
 func CString(b []int8) string {
 	bs := unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(b))), len(b))
 	if i := bytes.IndexByte(bs, 0); i >= 0 {

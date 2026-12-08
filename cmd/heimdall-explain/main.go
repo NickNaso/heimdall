@@ -1,8 +1,8 @@
-// Comando heimdall-explain: cold path. Legge gli alert JSON di `heimdall -json`,
-// li raggruppa per catena di processi e scrive una diagnosi per ogni catena
-// sopra soglia.
+// Command heimdall-explain: the cold path. It reads the JSON alerts of
+// `heimdall -json`, groups them by process chain and writes a diagnosis for
+// every chain above the threshold.
 //
-//	sudo ./bin/heimdall -json | ./bin/heimdall-explain -backend ollama
+//	sudo ./bin/heimdall -json | ./bin/heimdall-explain -backend agent
 package main
 
 import (
@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -34,30 +35,40 @@ type config struct {
 	fallback  bool
 	queue     int
 	collector explain.CollectorConfig
+
+	// agent backend
+	agent     explain.AgentConfig
+	apiKeyEnv string
+	tools     string
 }
 
 func parseFlags() (config, error) {
-	cfg := config{collector: explain.DefaultCollectorConfig()}
-	flag.StringVar(&cfg.in, "in", "-", "file di alert JSON lines (- = stdin)")
-	flag.StringVar(&cfg.backend, "backend", "offline", "offline (regole, nessun modello) oppure ollama (LLM locale)")
-	flag.StringVar(&cfg.ollamaURL, "ollama-url", "http://127.0.0.1:11434", "indirizzo dell'API Ollama")
-	flag.StringVar(&cfg.model, "model", "llama3.2:3b", "modello Ollama")
-	flag.DurationVar(&cfg.timeout, "timeout", 2*time.Minute, "tempo massimo per una diagnosi")
-	flag.BoolVar(&cfg.fallback, "fallback", true, "se il modello fallisce, stampa comunque il report offline")
-	flag.IntVar(&cfg.queue, "queue", 1024, "alert in attesa di essere raggruppati (oltre: scartati e contati)")
-	flag.DurationVar(&cfg.collector.Settle, "settle", cfg.collector.Settle, "silenzio dopo l'ultimo alert prima di chiudere una catena")
-	flag.Float64Var(&cfg.collector.MinScore, "min-score", cfg.collector.MinScore, "punteggio massimo minimo per spiegare una catena")
+	cfg := config{collector: explain.DefaultCollectorConfig(), agent: explain.DefaultAgentConfig()}
+	flag.StringVar(&cfg.in, "in", "-", "file of JSON-line alerts (- = stdin)")
+	flag.StringVar(&cfg.backend, "backend", "offline", "offline (rules), ollama (local LLM, static prompt) or agent (LLM with read-only tools)")
+	flag.StringVar(&cfg.ollamaURL, "ollama-url", "http://127.0.0.1:11434", "Ollama API address (ollama backend)")
+	flag.StringVar(&cfg.model, "model", "qwen2.5:7b", "model (ollama and agent backends)")
+	flag.StringVar(&cfg.agent.BaseURL, "base-url", cfg.agent.BaseURL, "OpenAI-compatible endpoint (agent backend)")
+	flag.StringVar(&cfg.apiKeyEnv, "api-key-env", "", "name of the environment variable holding the API key (agent backend); the key never goes on the command line")
+	flag.StringVar(&cfg.tools, "tools", strings.Join(explain.ToolNames, ","), "tools the agent may call, comma-separated (empty = none)")
+	flag.IntVar(&cfg.agent.MaxSteps, "max-steps", cfg.agent.MaxSteps, "maximum model requests per chain (agent backend)")
+	flag.DurationVar(&cfg.agent.ToolTimeout, "tool-timeout", cfg.agent.ToolTimeout, "time limit for a single tool execution")
+	flag.DurationVar(&cfg.timeout, "timeout", 2*time.Minute, "time limit for one diagnosis")
+	flag.BoolVar(&cfg.fallback, "fallback", true, "if the model fails, print the offline report instead")
+	flag.IntVar(&cfg.queue, "queue", 1024, "alerts waiting to be grouped (beyond it: dropped and counted)")
+	flag.DurationVar(&cfg.collector.Settle, "settle", cfg.collector.Settle, "quiet time after a chain's last alert before it is closed")
+	flag.Float64Var(&cfg.collector.MinScore, "min-score", cfg.collector.MinScore, "minimum highest score for a chain to be explained")
 	flag.Parse()
 
 	switch {
-	case cfg.backend != "offline" && cfg.backend != "ollama":
-		return cfg, fmt.Errorf("-backend %q non supportato (offline, ollama)", cfg.backend)
+	case cfg.backend != "offline" && cfg.backend != "ollama" && cfg.backend != "agent":
+		return cfg, fmt.Errorf("-backend %q not supported (offline, ollama, agent)", cfg.backend)
 	case cfg.queue <= 0:
-		return cfg, fmt.Errorf("-queue deve essere > 0")
+		return cfg, fmt.Errorf("-queue must be > 0")
 	case cfg.timeout <= 0:
-		return cfg, fmt.Errorf("-timeout deve essere > 0")
+		return cfg, fmt.Errorf("-timeout must be > 0")
 	case cfg.collector.Settle < 0:
-		return cfg, fmt.Errorf("-settle non può essere negativo")
+		return cfg, fmt.Errorf("-settle cannot be negative")
 	}
 	return cfg, nil
 }
@@ -89,26 +100,26 @@ func run(cfg config) error {
 	if cfg.in != "-" {
 		f, err := os.Open(cfg.in)
 		if err != nil {
-			return fmt.Errorf("apertura input: %w", err)
+			return fmt.Errorf("opening input: %w", err)
 		}
 		defer func() {
 			if err := f.Close(); err != nil {
-				slog.Warn("chiusura input", "file", cfg.in, "err", err)
+				slog.Warn("closing input", "file", cfg.in, "err", err)
 			}
 		}()
 		in = f
 	}
 
-	var exp explain.Explainer = explain.NewOffline()
-	if cfg.backend == "ollama" {
-		exp = explain.NewOllama(cfg.ollamaURL, cfg.model, cfg.timeout)
+	exp, err := newExplainer(cfg)
+	if err != nil {
+		return err
 	}
-	slog.Info("cold path avviato", "backend", exp.Name(), "settle", cfg.collector.Settle, "min_score", cfg.collector.MinScore)
+	slog.Info("cold path started", "backend", exp.Name(), "settle", cfg.collector.Settle, "min_score", cfg.collector.MinScore)
 
 	var cnt counters
 
-	// Il lettore non si blocca mai sul raggruppamento: così la pipe da heimdall
-	// resta drenata e l'hot path non subisce backpressure dal cold path.
+	// The reader never blocks on grouping: the pipe from heimdall keeps
+	// draining and the hot path never feels backpressure from the cold path.
 	alerts := make(chan alert.Alert, cfg.queue)
 	readErr := make(chan error, 1)
 	go func() {
@@ -130,8 +141,8 @@ func run(cfg config) error {
 		readErr <- sc.Err()
 	}()
 
-	// Un solo worker per le diagnosi: un LLM lento accoda le catene invece di
-	// moltiplicare le richieste; oltre la coda le catene vengono scartate e contate.
+	// A single diagnosis worker: a slow LLM queues chains instead of
+	// multiplying requests; beyond the queue, chains are dropped and counted.
 	jobs := make(chan explain.Chain, 64)
 	var wg sync.WaitGroup
 	var outErr error
@@ -142,7 +153,7 @@ func run(cfg config) error {
 		for ch := range jobs {
 			if err := report(ctx, cfg, exp, offline, ch, &cnt); err != nil && outErr == nil {
 				outErr = err
-				stop() // stdout non scrivibile: inutile continuare
+				stop() // stdout not writable: no point in going on
 			}
 		}
 	}()
@@ -177,27 +188,51 @@ loop:
 			enqueue(col.Ready(now))
 		}
 	}
-	// Fine input: le catene ancora aperte vengono spiegate comunque. Su
-	// arresto esplicito (segnale) si esce senza nuove diagnosi.
+	// End of input: chains still open are explained anyway. On an explicit
+	// stop (signal) we exit without new diagnoses.
 	if ctx.Err() == nil {
 		enqueue(col.Drain())
 	}
 	close(jobs)
 	wg.Wait()
 
-	slog.Info("cold path terminato",
+	slog.Info("cold path finished",
 		"explained", cnt.explained.Load(), "model_errors", cnt.modelErrors.Load(),
 		"malformed", cnt.malformed.Load(), "dropped_alerts", cnt.droppedAlerts.Load()+col.Dropped(),
 		"dropped_chains", cnt.droppedChains.Load(), "ignored_rate_spikes", col.Ignored())
 	if inputErr != nil {
-		inputErr = fmt.Errorf("lettura input: %w", inputErr)
+		inputErr = fmt.Errorf("reading input: %w", inputErr)
 	}
 	return errors.Join(inputErr, outErr)
 }
 
-// report chiede la diagnosi e la scrive su stdout. Restituisce solo errori di
-// scrittura: un errore del modello viene contato e, se previsto, sostituito dal
-// report offline.
+func newExplainer(cfg config) (explain.Explainer, error) {
+	switch cfg.backend {
+	case "ollama":
+		return explain.NewOllama(cfg.ollamaURL, cfg.model, cfg.timeout), nil
+	case "agent":
+		ac := cfg.agent
+		ac.Model, ac.HTTPTimeout = cfg.model, cfg.timeout
+		if cfg.apiKeyEnv != "" {
+			key, ok := os.LookupEnv(cfg.apiKeyEnv)
+			if !ok || key == "" {
+				return nil, fmt.Errorf("-api-key-env: variable %s is not set", cfg.apiKeyEnv)
+			}
+			ac.APIKey = key
+		}
+		tools, err := explain.ToolsByName(strings.Split(cfg.tools, ","))
+		if err != nil {
+			return nil, fmt.Errorf("-tools: %w", err)
+		}
+		return explain.NewAgent(ac, tools)
+	default:
+		return explain.NewOffline(), nil
+	}
+}
+
+// report asks for the diagnosis and writes it to stdout. It returns only
+// write errors: a model error is counted and, if enabled, replaced by the
+// offline report.
 func report(ctx context.Context, cfg config, exp, offline explain.Explainer, ch explain.Chain, cnt *counters) error {
 	if ctx.Err() != nil {
 		return nil
@@ -206,24 +241,32 @@ func report(ctx context.Context, cfg config, exp, offline explain.Explainer, ch 
 	defer cancel()
 
 	source := exp.Name()
-	text, err := exp.Explain(rctx, ch)
+	var text string
+	var err error
+	if ag, ok := exp.(*explain.Agent); ok {
+		var trace explain.AgentTrace
+		text, trace, err = ag.Investigate(rctx, ch)
+		slog.Info("agent investigation", "chain", ch.ID, "steps", trace.Steps, "tool_calls", trace.ToolCalls)
+	} else {
+		text, err = exp.Explain(rctx, ch)
+	}
 	if err != nil {
 		cnt.modelErrors.Add(1)
-		slog.Warn("diagnosi del modello fallita", "chain", ch.ID, "backend", exp.Name(), "err", err)
+		slog.Warn("model diagnosis failed", "chain", ch.ID, "backend", exp.Name(), "err", err)
 		if !cfg.fallback {
 			return nil
 		}
 		if text, err = offline.Explain(ctx, ch); err != nil {
-			slog.Warn("report offline fallito", "chain", ch.ID, "err", err)
+			slog.Warn("offline report failed", "chain", ch.ID, "err", err)
 			return nil
 		}
-		source = offline.Name() + " (ripiego)"
+		source = offline.Name() + " (fallback)"
 	}
 	cnt.explained.Add(1)
-	_, werr := fmt.Fprintf(os.Stdout, "=== Catena pid %d · gravità %s · punteggio %.1f · %d alert · %s ===\n%s\n\n",
+	_, werr := fmt.Fprintf(os.Stdout, "=== Chain pid %d · severity %s · score %.1f · %d alerts · %s ===\n%s\n\n",
 		ch.ID, explain.Severity(ch.MaxScore), ch.MaxScore, len(ch.Alerts), source, text)
 	if werr != nil {
-		return fmt.Errorf("scrittura stdout: %w", werr)
+		return fmt.Errorf("writing stdout: %w", werr)
 	}
 	return nil
 }

@@ -60,20 +60,20 @@ func TestAnalyzerLearningSuppressesNovelty(t *testing.T) {
 	var c collector
 	a.ObserveExec(mkEvent("bash", "ls", "/usr/bin/ls", 1000), t0.Add(time.Second), c.emit)
 	if len(c.alerts) != 0 {
-		t.Fatalf("nessun alert atteso durante l'apprendimento, got %+v", c.alerts)
+		t.Fatalf("want no alert during learning, got %+v", c.alerts)
 	}
-	// Dopo l'apprendimento lo stesso binario e la stessa discendenza sono già noti.
+	// After learning, the same binary and lineage are already known.
 	a.ObserveExec(mkEvent("bash", "ls", "/usr/bin/ls", 1000), t0.Add(2*time.Minute), c.emit)
 	if len(c.alerts) != 0 {
-		t.Fatalf("binario appreso non deve generare alert, got %+v", c.alerts)
+		t.Fatalf("a learned binary must not raise an alert, got %+v", c.alerts)
 	}
 }
 
-// onlyNovel verifica che sia arrivato esattamente un alert novel_exec e lo restituisce.
+// onlyNovel checks that exactly one novel_exec alert arrived and returns it.
 func onlyNovel(t *testing.T, c *collector) Alert {
 	t.Helper()
 	if len(c.alerts) != 1 || c.alerts[0].Kind != AlertNovelExec {
-		t.Fatalf("atteso un solo alert novel_exec, got %+v", c.alerts)
+		t.Fatalf("want a single novel_exec alert, got %+v", c.alerts)
 	}
 	return c.alerts[0]
 }
@@ -86,7 +86,7 @@ func TestAnalyzerCorrelatesPayloadSignalsIntoOneAlert(t *testing.T) {
 	al := onlyNovel(t, &c)
 	want := SignalNewBinary | SignalSuspiciousPath | SignalNewLineage
 	if al.Signals != want || al.Score != 4 {
-		t.Fatalf("payload in /tmp: attesi segnali %v e score 4, got %v score=%v", want, al.Signals, al.Score)
+		t.Fatalf("payload in /tmp: want signals %v and score 4, got %v score=%v", want, al.Signals, al.Score)
 	}
 }
 
@@ -94,11 +94,11 @@ func TestAnalyzerNewBinaryInSystemPathHasLowScore(t *testing.T) {
 	t0 := time.Unix(0, 0)
 	a := newTestAnalyzer(t, time.Minute, t0)
 	var c collector
-	a.ObserveExec(mkEvent("bash", "vim", "/usr/bin/vim", 1000), t0, c.emit) // appresa: bash→vim
+	a.ObserveExec(mkEvent("bash", "vim", "/usr/bin/vim", 1000), t0, c.emit) // learned: bash→vim
 	a.ObserveExec(mkEvent("bash", "vim", "/usr/local/bin/vim", 1000), t0.Add(2*time.Minute), c.emit)
 	al := onlyNovel(t, &c)
 	if al.Signals != SignalNewBinary || al.Score != 1 {
-		t.Fatalf("solo binario nuovo: attesi score 1 e segnale binario, got %v score=%v", al.Signals, al.Score)
+		t.Fatalf("new binary only: want score 1 and the binary signal, got %v score=%v", al.Signals, al.Score)
 	}
 }
 
@@ -110,7 +110,7 @@ func TestAnalyzerFlagsNewLineageAlone(t *testing.T) {
 	a.ObserveExec(mkEvent("nginx", "sh", "/usr/bin/sh", 33), t0.Add(2*time.Minute), c.emit)
 	al := onlyNovel(t, &c)
 	if al.Signals != SignalNewLineage || al.Score != 1 {
-		t.Fatalf("attesa solo discendenza nginx→sh, got %v score=%v", al.Signals, al.Score)
+		t.Fatalf("want only the nginx→sh lineage, got %v score=%v", al.Signals, al.Score)
 	}
 }
 
@@ -122,7 +122,7 @@ func TestAnalyzerKnownBinaryInTmpIsQuiet(t *testing.T) {
 	a.ObserveExec(ev, t0, c.emit)
 	a.ObserveExec(ev, t0.Add(2*time.Minute), c.emit)
 	if len(c.alerts) != 0 {
-		t.Fatalf("binario in /tmp già appreso non deve segnalare, got %+v", c.alerts)
+		t.Fatalf("a binary in /tmp already learned must stay quiet, got %+v", c.alerts)
 	}
 }
 
@@ -133,16 +133,16 @@ func TestSignalScoreAndString(t *testing.T) {
 		text  string
 	}{
 		{0, 0, ""},
-		{SignalNewBinary, 1, "binario nuovo"},
-		{SignalNewLineage, 1, "discendenza nuova"},
-		{SignalNewBinary | SignalSuspiciousPath, 3, "binario nuovo, percorso volatile"},
-		{SignalNewBinary | SignalSuspiciousPath | SignalNewLineage, 4, "binario nuovo, percorso volatile, discendenza nuova"},
+		{SignalNewBinary, 1, "new binary"},
+		{SignalNewLineage, 1, "new lineage"},
+		{SignalNewBinary | SignalSuspiciousPath, 3, "new binary, volatile path"},
+		{SignalNewBinary | SignalSuspiciousPath | SignalNewLineage, 4, "new binary, volatile path, new lineage"},
 	} {
 		if got := tc.sig.Score(); got != tc.score {
-			t.Errorf("%08b: score %v, atteso %v", tc.sig, got, tc.score)
+			t.Errorf("%08b: score %v, want %v", tc.sig, got, tc.score)
 		}
 		if got := tc.sig.String(); got != tc.text {
-			t.Errorf("%08b: testo %q, atteso %q", tc.sig, got, tc.text)
+			t.Errorf("%08b: text %q, want %q", tc.sig, got, tc.text)
 		}
 	}
 }
@@ -159,20 +159,20 @@ func TestAnalyzerRateSpikeAfterWarmup(t *testing.T) {
 		a.CloseWindow(t0, c.emit)
 	}
 	if n := c.count(AlertRateSpike); n != 0 {
-		t.Fatalf("nessun picco atteso con traffico regolare, got %d", n)
+		t.Fatalf("want no spike with steady traffic, got %d", n)
 	}
 	for range 60 {
 		a.ObserveExec(ev, t0, c.emit)
 	}
 	st := a.CloseWindow(t0, c.emit)
 	if c.count(AlertRateSpike) != 1 {
-		t.Fatalf("atteso un rate_spike, got %+v", c.alerts)
+		t.Fatalf("want one rate_spike, got %+v", c.alerts)
 	}
 	if st.Events != 60 || st.Keys != 1 {
-		t.Fatalf("stats finestra: %+v", st)
+		t.Fatalf("window stats: %+v", st)
 	}
 	if st2 := a.CloseWindow(t0, c.emit); st2.Events != 0 || st2.Keys != 0 {
-		t.Fatalf("la finestra successiva deve partire vuota, got %+v", st2)
+		t.Fatalf("the next window must start empty, got %+v", st2)
 	}
 }
 
@@ -180,7 +180,7 @@ func TestAnalyzerRejectsNegativeLearn(t *testing.T) {
 	cfg := DefaultAnalyzerConfig()
 	cfg.Learn = -time.Second
 	if _, err := NewAnalyzer(cfg, time.Now()); err == nil {
-		t.Fatal("atteso errore con learn negativo")
+		t.Fatal("want an error with a negative learn")
 	}
 }
 
@@ -189,9 +189,9 @@ func TestAnalyzerObserveKnownEventZeroAlloc(t *testing.T) {
 	a := newTestAnalyzer(t, 0, t0)
 	var c collector
 	ev := mkEvent("bash", "ls", "/usr/bin/ls", 1000)
-	a.ObserveExec(ev, t0, c.emit) // primo passaggio: memorizza chiavi e novità
+	a.ObserveExec(ev, t0, c.emit) // first pass: stores keys and novelties
 	if allocs := testing.AllocsPerRun(1000, func() { a.ObserveExec(ev, t0, c.emit) }); allocs != 0 {
-		t.Fatalf("Observe su evento noto alloca %v volte", allocs)
+		t.Fatalf("Observe on a known event allocates %v times", allocs)
 	}
 }
 
@@ -201,7 +201,7 @@ func TestSuspiciousPath(t *testing.T) {
 		"/usr/bin/ls": false, "/tmpfoo": false, "": false,
 	} {
 		if got := suspiciousPath(p); got != want {
-			t.Errorf("suspiciousPath(%q)=%v, atteso %v", p, got, want)
+			t.Errorf("suspiciousPath(%q)=%v, want %v", p, got, want)
 		}
 	}
 }
@@ -214,19 +214,19 @@ func TestCStringStopsAtNul(t *testing.T) {
 	}
 	full := []int8{'a', 'b'}
 	if got := CString(full); got != "ab" {
-		t.Fatalf("senza NUL: got %q", got)
+		t.Fatalf("no NUL: got %q", got)
 	}
 	var zeros [16]int8
 	if got := CString(zeros[:]); got != "" {
-		t.Fatalf("buffer tutto NUL: got %q", got)
+		t.Fatalf("all-NUL buffer: got %q", got)
 	}
 	if got := CString(nil); got != "" {
-		t.Fatalf("buffer vuoto: got %q", got)
+		t.Fatalf("empty buffer: got %q", got)
 	}
 }
 
-// Con baseline costante la std vale MinStd=1, quindi la soglia z=4 cade
-// esattamente a media+4: media+3 non deve segnalare, media+4 sì.
+// With a constant baseline the std equals MinStd=1, so the z=4 threshold
+// falls exactly at mean+4: mean+3 must stay quiet, mean+4 must fire.
 func TestAnalyzerRateSpikeThresholdBoundary(t *testing.T) {
 	for _, tc := range []struct {
 		burst int
@@ -247,7 +247,7 @@ func TestAnalyzerRateSpikeThresholdBoundary(t *testing.T) {
 		}
 		a.CloseWindow(t0, c.emit)
 		if got := c.count(AlertRateSpike); got != tc.want {
-			t.Errorf("burst=%d: rate_spike=%d, atteso %d", tc.burst, got, tc.want)
+			t.Errorf("burst=%d: rate_spike=%d, want %d", tc.burst, got, tc.want)
 		}
 	}
 }
@@ -267,16 +267,16 @@ func TestAnalyzerCorrelatesConnectWithRecentNovelExec(t *testing.T) {
 	a.ObserveExec(mkEvent("bash", "payload", "/tmp/payload", 1000), t0, c.emit) // pid 100, score 4
 	a.ObserveConnect(mkConnect("payload", 100, [4]byte{10, 0, 0, 9}, 4444), t0.Add(time.Second), c.emit)
 	if len(c.alerts) != 2 || c.alerts[1].Kind != AlertNovelConnect {
-		t.Fatalf("attesi novel_exec + novel_connect, got %+v", c.alerts)
+		t.Fatalf("want novel_exec + novel_connect, got %+v", c.alerts)
 	}
 	al := c.alerts[1]
 	if want := SignalNewDestPort | SignalAfterNovelExec; al.Signals != want || al.Score != 1+2+4 {
-		t.Fatalf("connect correlata: attesi %v e score 7, got %v score=%v", want, al.Signals, al.Score)
+		t.Fatalf("correlated connect: want %v and score 7, got %v score=%v", want, al.Signals, al.Score)
 	}
-	// La correlazione si consuma: una seconda connessione dello stesso pid no.
+	// The correlation is consumed: a second connection from the same pid is not correlated.
 	a.ObserveConnect(mkConnect("payload", 100, [4]byte{10, 0, 0, 9}, 4445), t0.Add(2*time.Second), c.emit)
 	if last := c.alerts[len(c.alerts)-1]; last.Signals != SignalNewDestPort || last.Score != 1 {
-		t.Fatalf("seconda connect: atteso solo porta nuova, got %v score=%v", last.Signals, last.Score)
+		t.Fatalf("second connect: want only the new port, got %v score=%v", last.Signals, last.Score)
 	}
 }
 
@@ -288,7 +288,7 @@ func TestAnalyzerConnectAfterCorrelationWindowIsNotCorrelated(t *testing.T) {
 	late := t0.Add(DefaultAnalyzerConfig().Correlate + time.Second)
 	a.ObserveConnect(mkConnect("payload", 100, [4]byte{10, 0, 0, 9}, 4444), late, c.emit)
 	if last := c.alerts[len(c.alerts)-1]; last.Signals.Has(SignalAfterNovelExec) {
-		t.Fatalf("oltre la finestra di correlazione non deve correlare, got %v", last.Signals)
+		t.Fatalf("must not correlate past the correlation window, got %v", last.Signals)
 	}
 }
 
@@ -299,7 +299,7 @@ func TestAnalyzerConnectFromOtherPidIsNotCorrelated(t *testing.T) {
 	a.ObserveExec(mkEvent("bash", "payload", "/tmp/payload", 1000), t0, c.emit) // pid 100
 	a.ObserveConnect(mkConnect("curl", 200, [4]byte{1, 1, 1, 1}, 443), t0, c.emit)
 	if last := c.alerts[len(c.alerts)-1]; last.Signals.Has(SignalAfterNovelExec) {
-		t.Fatalf("pid diverso non deve correlare, got %v", last.Signals)
+		t.Fatalf("a different pid must not correlate, got %v", last.Signals)
 	}
 }
 
@@ -311,7 +311,7 @@ func TestAnalyzerKnownDestinationIsQuiet(t *testing.T) {
 	a.ObserveConnect(ev, t0, c.emit)
 	a.ObserveConnect(ev, t0.Add(2*time.Minute), c.emit)
 	if len(c.alerts) != 0 {
-		t.Fatalf("porta appresa non deve segnalare, got %+v", c.alerts)
+		t.Fatalf("a learned port must stay quiet, got %+v", c.alerts)
 	}
 }
 
@@ -321,10 +321,10 @@ func TestAnalyzerCloseWindowExpiresRecentExecs(t *testing.T) {
 	var c collector
 	a.ObserveExec(mkEvent("bash", "payload", "/tmp/payload", 1000), t0, c.emit)
 	if st := a.CloseWindow(t0.Add(time.Second), c.emit); st.Recent != 1 {
-		t.Fatalf("exec recente deve restare aperta, recent=%d", st.Recent)
+		t.Fatalf("a recent exec must stay open, recent=%d", st.Recent)
 	}
 	if st := a.CloseWindow(t0.Add(DefaultAnalyzerConfig().Correlate+time.Second), c.emit); st.Recent != 0 {
-		t.Fatalf("exec scaduta deve essere rimossa, recent=%d", st.Recent)
+		t.Fatalf("an expired exec must be removed, recent=%d", st.Recent)
 	}
 }
 
@@ -343,19 +343,19 @@ func TestAnalyzerRecentExecsAreBounded(t *testing.T) {
 	a.ObserveExec(first, t0, c.emit)
 	a.ObserveExec(second, t0, c.emit)
 	if st := a.CloseWindow(t0, c.emit); st.Recent != 1 || st.Overflowed == 0 {
-		t.Fatalf("attesi 1 exec aperta e overflow > 0, got %+v", st)
+		t.Fatalf("want 1 open exec and overflow > 0, got %+v", st)
 	}
 }
 
 func TestAnalyzerRejectsBadCorrelationConfig(t *testing.T) {
 	for name, mutate := range map[string]func(*AnalyzerConfig){
-		"correlate negativo": func(c *AnalyzerConfig) { c.Correlate = -time.Second },
-		"maxRecent zero":     func(c *AnalyzerConfig) { c.MaxRecent = 0 },
+		"negative correlate": func(c *AnalyzerConfig) { c.Correlate = -time.Second },
+		"zero maxRecent":     func(c *AnalyzerConfig) { c.MaxRecent = 0 },
 	} {
 		cfg := DefaultAnalyzerConfig()
 		mutate(&cfg)
 		if _, err := NewAnalyzer(cfg, time.Now()); err == nil {
-			t.Errorf("%s: atteso errore", name)
+			t.Errorf("%s: want an error", name)
 		}
 	}
 }
@@ -365,13 +365,13 @@ func TestAnalyzerObserveDispatchesByKind(t *testing.T) {
 	a := newTestAnalyzer(t, 0, t0)
 	var c collector
 	a.Observe(&Event{Kind: probe.EventConnect, Connect: *mkConnect("nc", 300, [4]byte{127, 0, 0, 1}, 9)}, t0, c.emit)
-	a.Observe(&Event{Kind: 99}, t0, c.emit) // tipo sconosciuto: ignorato
+	a.Observe(&Event{Kind: 99}, t0, c.emit) // unknown kind: ignored
 	if len(c.alerts) != 1 || c.alerts[0].Kind != AlertNovelConnect {
-		t.Fatalf("atteso un solo novel_connect, got %+v", c.alerts)
+		t.Fatalf("want a single novel_connect, got %+v", c.alerts)
 	}
 }
 
-// Pid usati nei test di catena: mkEvent assegna sempre rootPid al processo.
+// Pids used in the chain tests: mkEvent always assigns rootPid to the process.
 const (
 	rootPid  uint32 = 100
 	childPid uint32 = 200
@@ -380,12 +380,12 @@ const (
 
 func TestAnalyzerWithoutTainterStillCorrelatesByPid(t *testing.T) {
 	t0 := time.Unix(0, 0)
-	a := newTestAnalyzer(t, 0, t0) // nessun SetTainter
+	a := newTestAnalyzer(t, 0, t0) // no SetTainter
 	var c collector
 	a.ObserveExec(mkEvent("bash", "payload", "/tmp/payload", 1000), t0, c.emit)
 	a.ObserveConnect(mkConnect("payload", rootPid, [4]byte{10, 0, 0, 9}, 4444), t0, c.emit)
 	if al := c.alerts[len(c.alerts)-1]; !al.Signals.Has(SignalAfterNovelExec) {
-		t.Fatalf("senza tainter la correlazione per pid deve funzionare, got %+v", al)
+		t.Fatalf("without a tainter, correlation by pid must still work, got %+v", al)
 	}
 }
 
@@ -393,11 +393,11 @@ func TestAnalyzerRootPidZeroIsNotADescendant(t *testing.T) {
 	t0 := time.Unix(0, 0)
 	a := newTestAnalyzer(t, 0, t0)
 	var c collector
-	ev := mkEvent("bash", "", "/usr/bin/x", 1000) // comm vuoto: chiave valida come le altre
+	ev := mkEvent("bash", "", "/usr/bin/x", 1000) // empty comm: a valid key like any other
 	ev.Pid, ev.RootPid = otherPid, 0
 	a.ObserveExec(ev, t0, c.emit)
 	if len(c.alerts) != 1 || c.alerts[0].Signals.Has(SignalDescendant) {
-		t.Fatalf("root_pid 0 non indica una catena, got %+v", c.alerts)
+		t.Fatalf("root_pid 0 does not denote a chain, got %+v", c.alerts)
 	}
 }
 
@@ -418,22 +418,22 @@ func TestAnalyzerTaintsNewRootOnNovelExec(t *testing.T) {
 	a.SetTainter(ft)
 	var c collector
 	a.ObserveExec(mkEvent("bash", "payload", "/tmp/payload", 1000), t0, c.emit)
-	if len(ft.pids) != 1 || ft.pids[0] != 100 {
-		t.Fatalf("attesa marcatura del pid 100, got %v", ft.pids)
+	if len(ft.pids) != 1 || ft.pids[0] != rootPid {
+		t.Fatalf("want pid %d tainted, got %v", rootPid, ft.pids)
 	}
 }
 
 func TestAnalyzerCountsTaintErrors(t *testing.T) {
 	t0 := time.Unix(0, 0)
 	a := newTestAnalyzer(t, 0, t0)
-	a.SetTainter(&fakeTainter{err: errors.New("map piena")})
+	a.SetTainter(&fakeTainter{err: errors.New("map full")})
 	var c collector
 	a.ObserveExec(mkEvent("bash", "payload", "/tmp/payload", 1000), t0, c.emit)
 	if st := a.CloseWindow(t0, c.emit); st.TaintErrors != 1 {
-		t.Fatalf("atteso 1 errore di marcatura, got %d", st.TaintErrors)
+		t.Fatalf("want 1 taint error, got %d", st.TaintErrors)
 	}
 	if len(c.alerts) != 1 {
-		t.Fatalf("l'alert deve uscire anche se la marcatura fallisce, got %+v", c.alerts)
+		t.Fatalf("the alert must be emitted even when tainting fails, got %+v", c.alerts)
 	}
 }
 
@@ -443,24 +443,24 @@ func TestAnalyzerFlagsDescendantExecWithoutNewRoot(t *testing.T) {
 	ft := &fakeTainter{}
 	a.SetTainter(ft)
 	var c collector
-	// Appresi: payload→sh e /usr/bin/sh, così il figlio non ha novità proprie.
+	// Learned: payload→sh and /usr/bin/sh, so the child has no novelty of its own.
 	learned := mkEvent("payload", "sh", "/usr/bin/sh", 1000)
 	a.ObserveExec(learned, t0, c.emit)
 
 	t1 := t0.Add(2 * time.Minute)
-	a.ObserveExec(mkEvent("bash", "payload", "/tmp/payload", 1000), t1, c.emit) // radice pid 100
+	a.ObserveExec(mkEvent("bash", "payload", "/tmp/payload", 1000), t1, c.emit) // root pid 100
 	child := mkEvent("payload", "sh", "/usr/bin/sh", 1000)
-	child.Pid, child.Ppid, child.RootPid = 200, 100, 100
+	child.Pid, child.Ppid, child.RootPid = childPid, rootPid, rootPid
 	a.ObserveExec(child, t1.Add(time.Second), c.emit)
 
 	if len(c.alerts) != 2 {
-		t.Fatalf("attesi 2 alert (radice + discendente), got %+v", c.alerts)
+		t.Fatalf("want 2 alerts (root + descendant), got %+v", c.alerts)
 	}
 	if al := c.alerts[1]; al.Signals != SignalDescendant || al.Score != 2 {
-		t.Fatalf("discendente: atteso solo il segnale discendente (score 2), got %v score=%v", al.Signals, al.Score)
+		t.Fatalf("descendant: want only the descendant signal (score 2), got %v score=%v", al.Signals, al.Score)
 	}
-	if len(ft.pids) != 1 || ft.pids[0] != 100 {
-		t.Fatalf("il discendente non deve diventare una nuova radice, marcati %v", ft.pids)
+	if len(ft.pids) != 1 || ft.pids[0] != rootPid {
+		t.Fatalf("the descendant must not become a new root, tainted %v", ft.pids)
 	}
 }
 
@@ -468,14 +468,14 @@ func TestAnalyzerIgnoresDescendantOfExpiredRoot(t *testing.T) {
 	t0 := time.Unix(0, 0)
 	a := newTestAnalyzer(t, time.Minute, t0)
 	var c collector
-	a.ObserveExec(mkEvent("payload", "sh", "/usr/bin/sh", 1000), t0, c.emit) // appreso
+	a.ObserveExec(mkEvent("payload", "sh", "/usr/bin/sh", 1000), t0, c.emit) // learned
 	t1 := t0.Add(2 * time.Minute)
 	a.ObserveExec(mkEvent("bash", "payload", "/tmp/payload", 1000), t1, c.emit)
 	child := mkEvent("payload", "sh", "/usr/bin/sh", 1000)
-	child.Pid, child.RootPid = 200, 100
+	child.Pid, child.RootPid = childPid, rootPid
 	a.ObserveExec(child, t1.Add(DefaultAnalyzerConfig().Correlate+time.Second), c.emit)
 	if len(c.alerts) != 1 {
-		t.Fatalf("radice scaduta: atteso solo l'alert della radice, got %+v", c.alerts)
+		t.Fatalf("expired root: want only the root's alert, got %+v", c.alerts)
 	}
 }
 
@@ -483,13 +483,13 @@ func TestAnalyzerCorrelatesConnectFromDescendant(t *testing.T) {
 	t0 := time.Unix(0, 0)
 	a := newTestAnalyzer(t, 0, t0)
 	var c collector
-	a.ObserveExec(mkEvent("bash", "payload", "/tmp/payload", 1000), t0, c.emit) // radice 100, score 4
-	conn := mkConnect("curl", 300, [4]byte{10, 0, 0, 9}, 4444)
-	conn.RootPid = 100
+	a.ObserveExec(mkEvent("bash", "payload", "/tmp/payload", 1000), t0, c.emit) // root 100, score 4
+	conn := mkConnect("curl", otherPid, [4]byte{10, 0, 0, 9}, 4444)
+	conn.RootPid = rootPid
 	a.ObserveConnect(conn, t0.Add(time.Second), c.emit)
 	al := c.alerts[len(c.alerts)-1]
 	if al.Kind != AlertNovelConnect || !al.Signals.Has(SignalAfterNovelExec) || al.Score != 1+2+4 {
-		t.Fatalf("connect del discendente: attesa correlazione con la radice (score 7), got %+v", al)
+		t.Fatalf("descendant's connect: want correlation with the root (score 7), got %+v", al)
 	}
 }
 
@@ -509,25 +509,25 @@ func TestDestString(t *testing.T) {
 func TestDecodeByKind(t *testing.T) {
 	var ev Event
 	for name, raw := range map[string][]byte{
-		"vuoto":            nil,
-		"troppo corto":     {1, 0},
-		"exec troncato":    append([]byte{1, 0, 0, 0}, make([]byte, 10)...),
-		"connect troncato": append([]byte{2, 0, 0, 0}, make([]byte, 10)...),
-		"tipo sconosciuto": append([]byte{9, 0, 0, 0}, make([]byte, 400)...),
+		"empty":             nil,
+		"too short":         {1, 0},
+		"truncated exec":    append([]byte{1, 0, 0, 0}, make([]byte, 10)...),
+		"truncated connect": append([]byte{2, 0, 0, 0}, make([]byte, 10)...),
+		"unknown kind":      append([]byte{9, 0, 0, 0}, make([]byte, 400)...),
 	} {
 		if decode(raw, &ev) {
-			t.Errorf("%s: decode doveva fallire", name)
+			t.Errorf("%s: decode should have failed", name)
 		}
 	}
 	conn := mkConnect("curl", 42, [4]byte{1, 2, 3, 4}, 80)
 	raw := unsafe.Slice((*byte)(unsafe.Pointer(conn)), connectEventSize)
 	if !decode(raw, &ev) || ev.Kind != probe.EventConnect || ev.Connect.Pid != 42 || ev.Connect.Dport != 80 {
-		t.Fatalf("connect valido non decodificato: %+v", ev.Connect)
+		t.Fatalf("valid connect not decoded: %+v", ev.Connect)
 	}
 	exec := mkEvent("bash", "ls", "/usr/bin/ls", 1000)
 	exec.Kind = probe.EventExec
 	raw = unsafe.Slice((*byte)(unsafe.Pointer(exec)), execEventSize)
 	if !decode(raw, &ev) || ev.Kind != probe.EventExec || CString(ev.Exec.Comm[:]) != "ls" {
-		t.Fatalf("exec valido non decodificato: %+v", ev.Exec)
+		t.Fatalf("valid exec not decoded: %+v", ev.Exec)
 	}
 }

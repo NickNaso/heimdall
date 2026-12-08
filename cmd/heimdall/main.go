@@ -1,6 +1,6 @@
 //go:build linux
 
-// Comando heimdall: exec -> ringbuf -> finestre temporali -> baseline -> alert.
+// Command heimdall: eBPF events -> ring buffer -> time windows -> baseline -> alerts.
 package main
 
 import (
@@ -34,27 +34,27 @@ type config struct {
 
 func parseFlags() (config, error) {
 	cfg := config{analyzer: pipeline.DefaultAnalyzerConfig()}
-	flag.IntVar(&cfg.queue, "queue", 4096, "capacità del canale eventi (backpressure)")
-	flag.DurationVar(&cfg.window, "window", 10*time.Second, "durata della finestra di aggregazione")
-	flag.DurationVar(&cfg.analyzer.Learn, "learn", cfg.analyzer.Learn, "periodo iniziale di apprendimento di binari e discendenze")
-	flag.Float64Var(&cfg.analyzer.Baseline.Threshold, "z", cfg.analyzer.Baseline.Threshold, "z-score minimo per un rate_spike")
-	flag.Float64Var(&cfg.analyzer.Baseline.Alpha, "alpha", cfg.analyzer.Baseline.Alpha, "peso EWMA per finestra, in (0,1]")
-	flag.Uint64Var(&cfg.analyzer.Baseline.Warmup, "warmup", cfg.analyzer.Baseline.Warmup, "finestre minime prima che una chiave possa generare picchi")
-	flag.DurationVar(&cfg.analyzer.Correlate, "correlate", cfg.analyzer.Correlate, "per quanto una novel_exec resta correlabile con le connessioni dello stesso processo")
-	flag.BoolVar(&cfg.quiet, "quiet", false, "non stampare ogni evento, solo gli alert")
-	flag.BoolVar(&cfg.jsonOut, "json", false, "stdout: solo alert, uno per riga in JSON (per heimdall-explain); implica -quiet")
-	flag.BoolVar(&cfg.verbose, "v", false, "log di debug (statistiche di ogni finestra)")
+	flag.IntVar(&cfg.queue, "queue", 4096, "capacity of the event channel (backpressure)")
+	flag.DurationVar(&cfg.window, "window", 10*time.Second, "length of the aggregation window")
+	flag.DurationVar(&cfg.analyzer.Learn, "learn", cfg.analyzer.Learn, "initial learning period for binaries, lineages and ports")
+	flag.Float64Var(&cfg.analyzer.Baseline.Threshold, "z", cfg.analyzer.Baseline.Threshold, "minimum z-score for a rate_spike")
+	flag.Float64Var(&cfg.analyzer.Baseline.Alpha, "alpha", cfg.analyzer.Baseline.Alpha, "EWMA weight per window, in (0,1]")
+	flag.Uint64Var(&cfg.analyzer.Baseline.Warmup, "warmup", cfg.analyzer.Baseline.Warmup, "minimum windows before a key can raise spikes")
+	flag.DurationVar(&cfg.analyzer.Correlate, "correlate", cfg.analyzer.Correlate, "how long a novel_exec stays open for correlating later events in its chain")
+	flag.BoolVar(&cfg.quiet, "quiet", false, "print alerts only, not every event")
+	flag.BoolVar(&cfg.jsonOut, "json", false, "stdout: alerts only, one JSON object per line (for heimdall-explain); implies -quiet")
+	flag.BoolVar(&cfg.verbose, "v", false, "debug logs (per-window statistics)")
 	flag.Parse()
 
 	if cfg.jsonOut {
-		cfg.quiet = true // stdout deve restare JSON valido; i log vanno su stderr
+		cfg.quiet = true // stdout must stay valid JSON; logs go to stderr
 	}
 
 	if cfg.queue <= 0 {
-		return cfg, fmt.Errorf("-queue deve essere > 0")
+		return cfg, fmt.Errorf("-queue must be > 0")
 	}
 	if cfg.window <= 0 {
-		return cfg, fmt.Errorf("-window deve essere > 0")
+		return cfg, fmt.Errorf("-window must be > 0")
 	}
 	return cfg, nil
 }
@@ -77,7 +77,7 @@ func run(cfg config) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// Validata prima di toccare il kernel: un flag sbagliato non carica nulla.
+	// Validated before touching the kernel: a bad flag loads nothing.
 	an, err := pipeline.NewAnalyzer(cfg.analyzer, time.Now())
 	if err != nil {
 		return err
@@ -99,8 +99,8 @@ func run(cfg config) error {
 	if err != nil {
 		return fmt.Errorf("ringbuf reader: %w", err)
 	}
-	// Close sblocca ReadInto. Una sola chiusura effettiva, chiunque arrivi prima
-	// (signal, errore stdout o defer); l'errore viene sempre riportato dal defer.
+	// Close unblocks ReadInto. Only one close takes effect, whoever comes first
+	// (signal, stdout error or defer); its error is always reported by the defer.
 	closeReader := sync.OnceValue(rd.Close)
 	defer func() {
 		if err := closeReader(); err != nil {
@@ -117,10 +117,10 @@ func run(cfg config) error {
 	srcErr := make(chan error, 1)
 	go func() { srcErr <- src.Run() }()
 
-	slog.Info("probe attached: sched_process_{fork,exit,exec}, sock/inet_sock_set_state (Ctrl+C per uscire)",
+	slog.Info("probes attached: sched_process_{fork,exit,exec}, sock/inet_sock_set_state (Ctrl+C to exit)",
 		"window", cfg.window, "learn", cfg.analyzer.Learn, "z", cfg.analyzer.Baseline.Threshold)
 
-	// bufio.Writer conserva il primo errore di scrittura: lo rileviamo su ogni Flush.
+	// bufio.Writer keeps the first write error: we detect it on every Flush.
 	w := bufio.NewWriterSize(os.Stdout, 64<<10)
 	flush := time.NewTicker(200 * time.Millisecond)
 	defer flush.Stop()
@@ -133,8 +133,8 @@ func run(cfg config) error {
 	emit := func(a pipeline.Alert) {
 		alerts++
 		if cfg.jsonOut {
-			// Gli errori di scrittura restano nel bufio.Writer (rilevati al Flush);
-			// qui arrivano solo errori di serializzazione, contati e mai fatali.
+			// Write errors stay in the bufio.Writer (detected on Flush); only
+			// serialization errors arrive here, counted and never fatal.
 			if err := enc.Encode(&a); err != nil {
 				encodeErrors++
 			}
@@ -165,15 +165,15 @@ loop:
 				"recent", st.Recent, "overflow", st.Overflowed, "taint_errors", st.TaintErrors)
 			if learning && !an.Learning(now) {
 				learning = false
-				slog.Info("apprendimento concluso: da ora binari e discendenze nuove generano alert")
+				slog.Info("learning complete: new binaries, lineages and ports now raise alerts")
 			}
 		case <-flush.C:
 			if err := w.Flush(); err != nil {
-				// stdout non scrivibile (es. pipe chiusa): avvia lo shutdown pulito.
+				// stdout not writable (e.g. closed pipe): start a clean shutdown.
 				outErr = fmt.Errorf("write stdout: %w", err)
 				stop()
 				closeReader()
-				for range events { // drena finché Source chiude il canale
+				for range events { // drain until Source closes the channel
 				}
 				break loop
 			}
@@ -204,8 +204,8 @@ loop:
 	return errors.Join(outErr, <-srcErr)
 }
 
-// printEvent scrive una riga per evento; gli errori di scrittura restano nel
-// bufio.Writer e vengono rilevati al Flush successivo.
+// printEvent writes one line per event; write errors stay in the
+// bufio.Writer and are detected on the next Flush.
 func printEvent(w *bufio.Writer, ev *pipeline.Event) {
 	switch ev.Kind {
 	case probe.EventExec:

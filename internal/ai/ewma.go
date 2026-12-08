@@ -1,18 +1,18 @@
-// Package ai contiene il motore di scoring hot path: primitive statistiche
-// deterministiche, in Go puro, senza allocazioni per osservazione.
+// Package ai holds the hot-path scoring engine: deterministic statistical
+// primitives in pure Go, with no allocation per observation.
 package ai
 
 import "math"
 
-// EWMA mantiene media e varianza a decadimento esponenziale (Finch, 2009).
-// Lo zero value è pronto all'uso: la prima osservazione inizializza la media.
+// EWMA keeps an exponentially weighted mean and variance (Finch, 2009).
+// The zero value is ready to use: the first observation initializes the mean.
 type EWMA struct {
 	Mean float64
 	Var  float64
-	N    uint64 // osservazioni viste, usato per il warmup
+	N    uint64 // observations seen, used for warm-up
 }
 
-// Update incorpora x con peso alpha in (0,1]: alpha alto = baseline più reattiva.
+// Update folds in x with weight alpha in (0,1]: a higher alpha adapts faster.
 func (e *EWMA) Update(x, alpha float64) {
 	if e.N == 0 {
 		e.Mean, e.Var, e.N = x, 0, 1
@@ -25,13 +25,14 @@ func (e *EWMA) Update(x, alpha float64) {
 	e.N++
 }
 
-// Std è la deviazione standard, con un minimo minStd: evita che una serie
-// sempre costante (varianza 0) produca z-score infiniti al primo scostamento.
+// Std is the standard deviation, floored at minStd: it keeps an always
+// constant series (zero variance) from producing infinite z-scores on its
+// first deviation.
 func (e *EWMA) Std(minStd float64) float64 {
 	return math.Max(math.Sqrt(e.Var), minStd)
 }
 
-// ZScore misura quanto x si discosta dalla media, in deviazioni standard.
+// ZScore measures how far x is from the mean, in standard deviations.
 func (e *EWMA) ZScore(x, minStd float64) float64 {
 	return (x - e.Mean) / e.Std(minStd)
 }

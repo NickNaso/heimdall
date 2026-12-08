@@ -1,0 +1,214 @@
+package explain
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/NickNaso/heimdall/internal/alert"
+)
+
+const (
+	testMaxHash  int64  = 1 << 20 // hash limit in ordinary tests
+	grandChild   uint32 = 7777    // child of the child: not named in the chain
+	unrelatedPid uint32 = 4242    // unrelated process, child of init
+	missingPid   uint32 = 99      // neither in the chain nor in the fake /proc
+)
+
+func pidArgs(pid uint32) string { return `{"pid":` + strconv.FormatUint(uint64(pid), 10) + `}` }
+
+func chainWithPath(path string) Chain {
+	return Chain{ID: rootPid, MaxScore: 4, Alerts: []alert.Alert{
+		{Kind: alert.NovelExec, Score: 4, Pid: rootPid, Ppid: 1, Path: path},
+	}}
+}
+
+func runTool(t *testing.T, tool Tool, ch Chain, args string) (string, error) {
+	t.Helper()
+	return tool.Run(context.Background(), ch, json.RawMessage(args))
+}
+
+func TestFileInfoHashesChainFile(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "payload")
+	content := []byte("test payload")
+	if err := os.WriteFile(p, content, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(content)
+	out, err := runTool(t, fileInfoTool{maxHash: testMaxHash}, chainWithPath(p), `{"path":"`+filepath.ToSlash(p)+`"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "sha256="+hex.EncodeToString(sum[:])) || !strings.Contains(out, "type=file") {
+		t.Fatalf("unexpected output: %s", out)
+	}
+	if strings.Contains(out, string(content)) {
+		t.Fatal("the file contents must never be returned")
+	}
+}
+
+func TestFileInfoRejectsPathsOutsideChain(t *testing.T) {
+	for name, args := range map[string]string{
+		"outside the chain": `{"path":"/etc/shadow"}`,
+		"empty":             `{"path":""}`,
+		"missing":           `{}`,
+		"relative":          `{"path":"payload"}`,
+		"unknown field":     `{"path":"/tmp/payload","follow":true}`,
+		"invalid json":      `{"path":`,
+	} {
+		if _, err := runTool(t, fileInfoTool{maxHash: testMaxHash}, chainWithPath("/tmp/payload"), args); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+}
+
+func TestFileInfoReportsDeletedFile(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "gone")
+	out, err := runTool(t, fileInfoTool{maxHash: testMaxHash}, chainWithPath(p), `{"path":"`+filepath.ToSlash(p)+`"}`)
+	if err != nil || !strings.Contains(out, "no longer exists") {
+		t.Fatalf("got %q err=%v", out, err)
+	}
+}
+
+func TestFileInfoHashLimitBoundary(t *testing.T) {
+	const limit = 16
+	for _, tc := range []struct {
+		size   int
+		hashed bool
+	}{{limit, true}, {limit + 1, false}} {
+		p := filepath.Join(t.TempDir(), "f")
+		if err := os.WriteFile(p, make([]byte, tc.size), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out, err := runTool(t, fileInfoTool{maxHash: limit}, chainWithPath(p), `{"path":"`+filepath.ToSlash(p)+`"}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(out, "sha256="); got != tc.hashed {
+			t.Errorf("size %d with limit %d: hashed=%v, want %v\n%s", tc.size, limit, got, tc.hashed, out)
+		}
+	}
+}
+
+func TestFileInfoDoesNotFollowSymlink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "real")
+	link := filepath.Join(dir, "link")
+	if err := os.WriteFile(target, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks not supported here: %v", err)
+	}
+	out, err := runTool(t, fileInfoTool{maxHash: testMaxHash}, chainWithPath(link), `{"path":"`+filepath.ToSlash(link)+`"}`)
+	if err != nil || !strings.Contains(out, "not followed") || strings.Contains(out, "sha256=") {
+		t.Fatalf("got %q err=%v", out, err)
+	}
+}
+
+// fakeProc builds a minimal /proc in a temporary directory.
+func fakeProc(t *testing.T, procs map[uint32]uint32) string {
+	t.Helper()
+	root := t.TempDir()
+	for pid, ppid := range procs {
+		dir := filepath.Join(root, itoa(pid))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		status := "Name:\tcurl\nState:\tS (sleeping)\nPPid:\t" + itoa(ppid) + "\nUid:\t0\t0\t0\t0\n"
+		if err := os.WriteFile(filepath.Join(dir, "status"), []byte(status), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "cmdline"), []byte("curl\x00-s\x00http://x\x00"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+func itoa(v uint32) string { return strconv.FormatUint(uint64(v), 10) }
+
+func TestProcessInfoForChainAndChildren(t *testing.T) {
+	root := fakeProc(t, map[uint32]uint32{rootPid: 1, childPid: rootPid, grandChild: childPid, unrelatedPid: 1})
+	tool := processInfoTool{procRoot: root}
+	ch := chainWithPath("/tmp/payload") // names only rootPid (and its parent 1)
+
+	out, err := runTool(t, tool, ch, pidArgs(rootPid))
+	if err != nil || !strings.Contains(out, "running=yes") || !strings.Contains(out, `command="curl -s http://x"`) {
+		t.Fatalf("root: got %q err=%v", out, err)
+	}
+	if _, err := runTool(t, tool, ch, pidArgs(childPid)); err != nil {
+		t.Fatalf("a direct child of the root must be allowed: %v", err)
+	}
+	if _, err := runTool(t, tool, ch, pidArgs(grandChild)); err == nil {
+		t.Fatal("a grandchild not named in the chain must not be inspected")
+	}
+	if _, err := runTool(t, tool, ch, pidArgs(unrelatedPid)); err == nil {
+		t.Fatal("a sibling of the root (another child of its parent) must not be inspected")
+	}
+}
+
+func TestProcessInfoAllowsParentButNotItsChildren(t *testing.T) {
+	const parentPid uint32 = 1200 // the shell that launched the root
+	root := fakeProc(t, map[uint32]uint32{parentPid: 1, rootPid: parentPid, unrelatedPid: parentPid})
+	tool := processInfoTool{procRoot: root}
+	ch := Chain{ID: rootPid, Alerts: []alert.Alert{{Kind: alert.NovelExec, Pid: rootPid, Ppid: parentPid}}}
+	if _, err := runTool(t, tool, ch, pidArgs(parentPid)); err != nil {
+		t.Fatalf("the root's parent is named in the chain and must be inspectable: %v", err)
+	}
+	if _, err := runTool(t, tool, ch, pidArgs(unrelatedPid)); err == nil {
+		t.Fatal("another child of the parent does not belong to the chain")
+	}
+}
+
+func TestProcessInfoReportsExitedChainProcess(t *testing.T) {
+	tool := processInfoTool{procRoot: fakeProc(t, nil)}
+	out, err := runTool(t, tool, chainWithPath("/tmp/payload"), pidArgs(rootPid))
+	if err != nil || !strings.Contains(out, "no longer running") {
+		t.Fatalf("got %q err=%v", out, err)
+	}
+	if _, err := runTool(t, tool, chainWithPath("/tmp/payload"), pidArgs(missingPid)); err == nil {
+		t.Fatal("unrelated, missing pid: want an error")
+	}
+}
+
+func TestProcessInfoRejectsBadPid(t *testing.T) {
+	tool := processInfoTool{procRoot: fakeProc(t, nil)}
+	for _, args := range []string{`{"pid":0}`, `{"pid":-1}`, `{"pid":99999999}`, `{"pid":"1"}`, `{}`} {
+		if _, err := runTool(t, tool, chainWithPath("/x"), args); err == nil {
+			t.Errorf("%s: want an error", args)
+		}
+	}
+}
+
+func TestChainAlertsToolReturnsChain(t *testing.T) {
+	out, err := runTool(t, chainAlertsTool{}, testChain(), `{}`)
+	if err != nil || !strings.Contains(out, "127.0.0.1:4444") {
+		t.Fatalf("got %q err=%v", out, err)
+	}
+}
+
+func TestToolsByName(t *testing.T) {
+	all, err := ToolsByName(ToolNames)
+	if err != nil || len(all) != 3 {
+		t.Fatalf("all tools: got %d err=%v", len(all), err)
+	}
+	none, err := ToolsByName([]string{""})
+	if err != nil || len(none) != 0 {
+		t.Fatalf("empty list: got %d err=%v", len(none), err)
+	}
+	dedup, err := ToolsByName([]string{"file_info", " file_info "})
+	if err != nil || len(dedup) != 1 {
+		t.Fatalf("duplicates: got %d err=%v", len(dedup), err)
+	}
+	if _, err := ToolsByName([]string{"shell"}); err == nil {
+		t.Fatal("unknown tool: want an error")
+	}
+}

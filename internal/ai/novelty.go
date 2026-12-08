@@ -1,9 +1,9 @@
 package ai
 
-// Novelty ricorda le chiavi già viste (es. binari eseguiti, coppie padre→figlio)
-// e dice se una chiave compare per la prima volta. La capacità è limitata:
-// raggiunto il limite le chiavi nuove non vengono più memorizzate né segnalate,
-// e vengono contate in Overflow. Non è safe per uso concorrente.
+// Novelty remembers keys already seen (e.g. executed binaries, parent→child
+// pairs) and reports whether a key shows up for the first time. Capacity is
+// bounded: once full, new keys are neither stored nor reported, and are
+// counted in Overflow. Not safe for concurrent use.
 type Novelty[K comparable] struct {
 	seen     map[K]struct{}
 	max      int
@@ -17,7 +17,7 @@ func NewNovelty[K comparable](max int) *Novelty[K] {
 	return &Novelty[K]{seen: make(map[K]struct{}), max: max}
 }
 
-// Observe memorizza k e restituisce true se non era mai stata vista.
+// Observe stores k and returns true if it had never been seen.
 func (n *Novelty[K]) Observe(k K) bool {
 	if _, ok := n.seen[k]; ok {
 		return false

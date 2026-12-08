@@ -2,16 +2,16 @@ package ai
 
 import "fmt"
 
-// BaselineConfig regola la baseline per-chiave.
+// BaselineConfig tunes the per-key baseline.
 type BaselineConfig struct {
-	Alpha     float64 // peso EWMA per finestra (es. 0.05 ≈ memoria di ~20 finestre)
-	Warmup    uint64  // finestre osservate prima che una chiave possa generare alert
-	Threshold float64 // z-score minimo per segnalare un picco
-	MinStd    float64 // deviazione standard minima (vedi EWMA.Std)
-	MaxKeys   int     // limite di chiavi tracciate: la memoria resta limitata
+	Alpha     float64 // EWMA weight per window (e.g. 0.05 ≈ a memory of ~20 windows)
+	Warmup    uint64  // windows observed before a key may raise alerts
+	Threshold float64 // minimum z-score to report a spike
+	MinStd    float64 // minimum standard deviation (see EWMA.Std)
+	MaxKeys   int     // cap on tracked keys, so memory stays bounded
 }
 
-// DefaultBaselineConfig è un punto di partenza prudente (pochi falsi positivi).
+// DefaultBaselineConfig is a conservative starting point (few false positives).
 func DefaultBaselineConfig() BaselineConfig {
 	return BaselineConfig{Alpha: 0.05, Warmup: 6, Threshold: 4, MinStd: 1, MaxKeys: 16384}
 }
@@ -19,29 +19,29 @@ func DefaultBaselineConfig() BaselineConfig {
 func (c BaselineConfig) validate() error {
 	switch {
 	case c.Alpha <= 0 || c.Alpha > 1:
-		return fmt.Errorf("alpha %v fuori da (0,1]", c.Alpha)
+		return fmt.Errorf("alpha %v outside (0,1]", c.Alpha)
 	case c.Threshold <= 0:
-		return fmt.Errorf("threshold %v deve essere > 0", c.Threshold)
+		return fmt.Errorf("threshold %v must be > 0", c.Threshold)
 	case c.MinStd <= 0:
-		return fmt.Errorf("minStd %v deve essere > 0", c.MinStd)
+		return fmt.Errorf("minStd %v must be > 0", c.MinStd)
 	case c.MaxKeys <= 0:
-		return fmt.Errorf("maxKeys %d deve essere > 0", c.MaxKeys)
+		return fmt.Errorf("maxKeys %d must be > 0", c.MaxKeys)
 	}
 	return nil
 }
 
-// Deviation descrive un picco rispetto alla baseline di una chiave.
+// Deviation describes a spike against a key's baseline.
 type Deviation[K comparable] struct {
 	Key   K
-	Value float64 // conteggio nella finestra
-	Mean  float64 // baseline prima di incorporare Value
+	Value float64 // count in the window
+	Mean  float64 // baseline before Value was folded in
 	Std   float64
 	Z     float64
 }
 
-// Baseline mantiene una EWMA per ogni chiave (es. programma+utente) e segnala
-// le finestre in cui il conteggio supera la norma di almeno Threshold deviazioni.
-// Non è safe per uso concorrente: va usata da una sola goroutine.
+// Baseline keeps an EWMA for each key (e.g. program+user) and reports the
+// windows whose count exceeds the norm by at least Threshold deviations.
+// Not safe for concurrent use: use it from a single goroutine.
 type Baseline[K comparable] struct {
 	cfg      BaselineConfig
 	stats    map[K]EWMA
@@ -55,10 +55,10 @@ func NewBaseline[K comparable](cfg BaselineConfig) (*Baseline[K], error) {
 	return &Baseline[K]{cfg: cfg, stats: make(map[K]EWMA)}, nil
 }
 
-// Observe valuta i conteggi di una finestra chiusa e poi li incorpora.
-// Le chiavi note assenti dalla finestra contano come 0: così la baseline di un
-// programma raro resta bassa e un suo picco improvviso emerge.
-// Le deviazioni vengono accodate a out (riusabile tra le chiamate).
+// Observe scores the counts of a closed window, then folds them in.
+// Known keys missing from the window count as 0: this keeps the baseline of a
+// rare program low, so a sudden spike stands out.
+// Deviations are appended to out (reusable across calls).
 func (b *Baseline[K]) Observe(counts map[K]uint64, out []Deviation[K]) []Deviation[K] {
 	for k, st := range b.stats {
 		x := float64(counts[k])
@@ -85,8 +85,8 @@ func (b *Baseline[K]) Observe(counts map[K]uint64, out []Deviation[K]) []Deviati
 	return out
 }
 
-// Keys è il numero di chiavi tracciate.
+// Keys is the number of tracked keys.
 func (b *Baseline[K]) Keys() int { return len(b.stats) }
 
-// Overflow conta le chiavi nuove ignorate perché si era raggiunto MaxKeys.
+// Overflow counts new keys ignored because MaxKeys was reached.
 func (b *Baseline[K]) Overflow() uint64 { return b.overflow }
