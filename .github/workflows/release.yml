@@ -1,14 +1,16 @@
 name: release
 
-# Pushing a tag vX.Y.Z builds linux/amd64 and linux/arm64 archives, checks them
-# and opens a DRAFT GitHub release with the CHANGELOG section as notes.
-# A maintainer reviews the draft and publishes it by hand.
+# Publishing a GitHub release (tag vX.Y.Z, created from the GitHub UI) builds
+# the linux/amd64 and linux/arm64 archives, checks them and attaches them, with
+# SHA256SUMS, to that release. If the release notes are empty, they are filled
+# with the CHANGELOG section of that version.
 # Run it manually (workflow_dispatch) for a dry run: it builds and uploads the
-# archives as workflow artifacts, and creates no release.
+# archives as workflow artifacts, and touches no release.
+# Pushing a tag alone does nothing: the release is the trigger.
 
 on:
-  push:
-    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -44,16 +46,18 @@ jobs:
       - name: Resolve version
         id: v
         run: |
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+          if [ "${GITHUB_EVENT_NAME}" = "release" ]; then
             v="${GITHUB_REF_NAME}"
           else
             v="$(git describe --tags --always)"
           fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
-      - name: Check CHANGELOG entry
-        if: github.ref_type == 'tag'
+      - name: Check tag and CHANGELOG entry
+        if: github.event_name == 'release'
         run: |
+          echo "${GITHUB_REF_NAME}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' || {
+            echo "tag ${GITHUB_REF_NAME} is not vX.Y.Z"; exit 1; }
           grep -qF "## [${GITHUB_REF_NAME#v}] - " CHANGELOG.md || {
             echo "CHANGELOG.md has no section for ${GITHUB_REF_NAME#v}"; exit 1; }
 
@@ -78,7 +82,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: github.ref_type == 'tag'
+    if: github.event_name == 'release'
     needs: build
     runs-on: ubuntu-24.04
     permissions:
@@ -91,21 +95,25 @@ jobs:
           name: dist
           path: dist
 
-      - name: Create draft release
+      - name: Attach archives to the release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
         run: |
-          v="${GITHUB_REF_NAME#v}"
-          # The "## [$v]" section, up to the next section or link reference.
+          gh release upload "$TAG" dist/*.tar.gz dist/SHA256SUMS --clobber
+
+      - name: Fill empty release notes from CHANGELOG
+        if: ${{ !github.event.release.body }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          # The "## [X.Y.Z]" section, up to the next section or link reference.
           # Plain string matching: mawk and gawk treat regex escapes differently.
-          awk -v h="## [$v]" '
+          awk -v h="## [${TAG#v}]" '
             index($0, h) == 1 { on = 1; next }
             on && (index($0, "## [") == 1 || index($0, "[") == 1) { exit }
             on { print }
           ' CHANGELOG.md > notes.md
           test -s notes.md
-          prerelease=""
-          case "$GITHUB_REF_NAME" in v0.*|*-*) prerelease="--prerelease" ;; esac
-          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/SHA256SUMS \
-            --draft $prerelease --verify-tag \
-            --title "Heimdall $GITHUB_REF_NAME" --notes-file notes.md
+          gh release edit "$TAG" --notes-file notes.md
