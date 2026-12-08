@@ -35,4 +35,4 @@ run: build
 	sudo ./$(BIN)
 
 clean:
-	rm -f $(BIN) internal/probe/exec_*_bpfel.go internal/probe/exec_*_bpfel.o
+	rm -f $(BIN) internal/probe/*_bpfel.go internal/probe/*_bpfel.o

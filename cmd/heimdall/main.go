@@ -38,7 +38,8 @@ func parseFlags() (config, error) {
 	flag.Float64Var(&cfg.analyzer.Baseline.Threshold, "z", cfg.analyzer.Baseline.Threshold, "z-score minimo per un rate_spike")
 	flag.Float64Var(&cfg.analyzer.Baseline.Alpha, "alpha", cfg.analyzer.Baseline.Alpha, "peso EWMA per finestra, in (0,1]")
 	flag.Uint64Var(&cfg.analyzer.Baseline.Warmup, "warmup", cfg.analyzer.Baseline.Warmup, "finestre minime prima che una chiave possa generare picchi")
-	flag.BoolVar(&cfg.quiet, "quiet", false, "non stampare ogni exec, solo gli alert")
+	flag.DurationVar(&cfg.analyzer.Correlate, "correlate", cfg.analyzer.Correlate, "per quanto una novel_exec resta correlabile con le connessioni dello stesso processo")
+	flag.BoolVar(&cfg.quiet, "quiet", false, "non stampare ogni evento, solo gli alert")
 	flag.BoolVar(&cfg.verbose, "v", false, "log di debug (statistiche di ogni finestra)")
 	flag.Parse()
 
@@ -85,6 +86,8 @@ func run(cfg config) error {
 		}
 	}()
 
+	an.SetTainter(p)
+
 	rd, err := ringbuf.NewReader(p.Events())
 	if err != nil {
 		return fmt.Errorf("ringbuf reader: %w", err)
@@ -102,12 +105,12 @@ func run(cfg config) error {
 		closeReader()
 	}()
 
-	events := make(chan probe.ExecEvent, cfg.queue)
+	events := make(chan pipeline.Event, cfg.queue)
 	src := pipeline.NewSource(rd, events)
 	srcErr := make(chan error, 1)
 	go func() { srcErr <- src.Run() }()
 
-	slog.Info("probe attached: tracepoint/sched/sched_process_exec (Ctrl+C per uscire)",
+	slog.Info("probe attached: sched_process_{fork,exit,exec}, sock/inet_sock_set_state (Ctrl+C per uscire)",
 		"window", cfg.window, "learn", cfg.analyzer.Learn, "z", cfg.analyzer.Baseline.Threshold)
 
 	// bufio.Writer conserva il primo errore di scrittura: lo rileviamo su ogni Flush.
@@ -120,13 +123,13 @@ func run(cfg config) error {
 	var alerts uint64
 	emit := func(a pipeline.Alert) {
 		alerts++
-		fmt.Fprintf(w, "ALERT %-11s score=%-5.1f %s\n", a.Kind, a.Score, a.Message)
+		fmt.Fprintf(w, "ALERT %-13s score=%-5.1f %s\n", a.Kind, a.Score, a.Message)
 	}
 	learning := an.Learning(time.Now())
 
 	var outErr error
 	if !cfg.quiet {
-		fmt.Fprintf(w, "%-12s %-7s %-7s %-6s %-16s %-16s %s\n", "TIME(s)", "PID", "PPID", "UID", "PARENT", "COMM", "FILENAME")
+		fmt.Fprintf(w, "%-12s %-7s %-7s %-7s %-6s %-16s %-16s %s\n", "TIME(s)", "TYPE", "PID", "PPID", "UID", "PARENT", "COMM", "TARGET")
 	}
 loop:
 	for {
@@ -136,14 +139,13 @@ loop:
 				break loop
 			}
 			if !cfg.quiet {
-				fmt.Fprintf(w, "%-12.6f %-7d %-7d %-6d %-16s %-16s %s\n",
-					float64(ev.TsNs)/1e9, ev.Pid, ev.Ppid, ev.Uid,
-					pipeline.CString(ev.Pcomm[:]), pipeline.CString(ev.Comm[:]), pipeline.CString(ev.Filename[:]))
+				printEvent(w, &ev)
 			}
 			an.Observe(&ev, time.Now(), emit)
 		case now := <-window.C:
-			st := an.CloseWindow(emit)
-			slog.Debug("window", "events", st.Events, "keys", st.Keys, "tracked", st.Tracked, "overflow", st.Overflowed)
+			st := an.CloseWindow(now, emit)
+			slog.Debug("window", "events", st.Events, "keys", st.Keys, "tracked", st.Tracked,
+				"recent", st.Recent, "overflow", st.Overflowed, "taint_errors", st.TaintErrors)
 			if learning && !an.Learning(now) {
 				learning = false
 				slog.Info("apprendimento concluso: da ora binari e discendenze nuove generano alert")
@@ -168,12 +170,35 @@ loop:
 	if kerr != nil {
 		slog.Warn("kernel drops", "err", kerr)
 	}
+	ktaint, terr := p.KernelTaintErrors()
+	if terr != nil {
+		slog.Warn("kernel taint errors", "err", terr)
+	}
 	slog.Info("detached",
 		"received", src.Stats.Received.Load(),
 		"dropped_userspace", src.Stats.Dropped.Load(),
 		"dropped_kernel", kdrops,
 		"malformed", src.Stats.Malformed.Load(),
-		"alerts", alerts)
+		"alerts", alerts,
+		"taint_errors_user", an.TaintErrors(),
+		"taint_errors_kernel", ktaint)
 
 	return errors.Join(outErr, <-srcErr)
+}
+
+// printEvent scrive una riga per evento; gli errori di scrittura restano nel
+// bufio.Writer e vengono rilevati al Flush successivo.
+func printEvent(w *bufio.Writer, ev *pipeline.Event) {
+	switch ev.Kind {
+	case probe.EventExec:
+		e := &ev.Exec
+		fmt.Fprintf(w, "%-12.6f %-7s %-7d %-7d %-6d %-16s %-16s %s\n",
+			float64(e.TsNs)/1e9, "exec", e.Pid, e.Ppid, e.Uid,
+			pipeline.CString(e.Pcomm[:]), pipeline.CString(e.Comm[:]), pipeline.CString(e.Filename[:]))
+	case probe.EventConnect:
+		c := &ev.Connect
+		fmt.Fprintf(w, "%-12.6f %-7s %-7d %-7s %-6d %-16s %-16s %s\n",
+			float64(c.TsNs)/1e9, "connect", c.Pid, "-", c.Uid,
+			"-", pipeline.CString(c.Comm[:]), pipeline.DestString(c))
+	}
 }
