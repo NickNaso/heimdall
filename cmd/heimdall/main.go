@@ -23,6 +23,7 @@ import (
 	"github.com/NickNaso/heimdall/internal/pipeline"
 	"github.com/NickNaso/heimdall/internal/probe"
 	"github.com/NickNaso/heimdall/internal/textsafe"
+	"github.com/NickNaso/heimdall/internal/version"
 )
 
 type config struct {
@@ -31,6 +32,7 @@ type config struct {
 	quiet    bool
 	jsonOut  bool
 	verbose  bool
+	version  bool
 	analyzer pipeline.AnalyzerConfig
 }
 
@@ -47,7 +49,11 @@ func parseFlags() (config, error) {
 	flag.BoolVar(&cfg.quiet, "quiet", false, "print alerts only, not every event")
 	flag.BoolVar(&cfg.jsonOut, "json", false, "stdout: alerts only, one JSON object per line (for heimdall-explain); implies -quiet")
 	flag.BoolVar(&cfg.verbose, "v", false, "debug logs (per-window statistics)")
+	flag.BoolVar(&cfg.version, "version", false, "print the version and exit")
 	flag.Parse()
+	if cfg.version {
+		return cfg, nil
+	}
 
 	if cfg.jsonOut {
 		cfg.quiet = true // stdout must stay valid JSON; logs go to stderr
@@ -64,6 +70,10 @@ func parseFlags() (config, error) {
 
 func main() {
 	cfg, err := parseFlags()
+	if err == nil && cfg.version {
+		fmt.Println("heimdall", version.String())
+		return
+	}
 	if err == nil {
 		if cfg.verbose {
 			slog.SetLogLoggerLevel(slog.LevelDebug)

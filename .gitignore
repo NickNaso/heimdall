@@ -4,3 +4,4 @@ bpf/vmlinux.h.tmp
 internal/probe/*_bpfel.o
 internal/probe/*_bpfel.go
 .cto-toolkit
+/dist/

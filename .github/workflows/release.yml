@@ -1,0 +1,111 @@
+name: release
+
+# Pushing a tag vX.Y.Z builds linux/amd64 and linux/arm64 archives, checks them
+# and opens a DRAFT GitHub release with the CHANGELOG section as notes.
+# A maintainer reviews the draft and publishes it by hand.
+# Run it manually (workflow_dispatch) for a dry run: it builds and uploads the
+# archives as workflow artifacts, and creates no release.
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BPFTOOL_VERSION: v7.8.1
+  BPFTOOL_SHA256: 112026bbdf48d0d00ccfc4926e59878d47943f97c197f959f110abe29c898ddc
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Install eBPF toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang llvm libbpf-dev
+          curl -fsSLo bpftool.tar.gz \
+            "https://github.com/libbpf/bpftool/releases/download/${BPFTOOL_VERSION}/bpftool-${BPFTOOL_VERSION}-amd64.tar.gz"
+          echo "${BPFTOOL_SHA256}  bpftool.tar.gz" | sha256sum -c -
+          tar -xzf bpftool.tar.gz bpftool
+          sudo install -m 0755 bpftool /usr/local/bin/bpftool
+          rm bpftool bpftool.tar.gz
+
+      - name: Resolve version
+        id: v
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            v="${GITHUB_REF_NAME}"
+          else
+            v="$(git describe --tags --always)"
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Check CHANGELOG entry
+        if: github.ref_type == 'tag'
+        run: |
+          grep -qF "## [${GITHUB_REF_NAME#v}] - " CHANGELOG.md || {
+            echo "CHANGELOG.md has no section for ${GITHUB_REF_NAME#v}"; exit 1; }
+
+      - name: Test
+        run: make test BPFTOOL=/usr/local/bin/bpftool
+
+      - name: Build archives
+        run: make dist BPFTOOL=/usr/local/bin/bpftool VERSION=${{ steps.v.outputs.version }}
+
+      - name: Smoke test
+        run: |
+          tar -xzf dist/heimdall_${{ steps.v.outputs.version }}_linux_amd64.tar.gz -C "$RUNNER_TEMP"
+          dir="$RUNNER_TEMP/heimdall_${{ steps.v.outputs.version }}_linux_amd64"
+          "$dir/heimdall" -version | grep -F "${{ steps.v.outputs.version }}"
+          "$dir/heimdall-explain" -version | grep -F "${{ steps.v.outputs.version }}"
+          cat dist/SHA256SUMS
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          # The "## [$v]" section, up to the next section or link reference.
+          # Plain string matching: mawk and gawk treat regex escapes differently.
+          awk -v h="## [$v]" '
+            index($0, h) == 1 { on = 1; next }
+            on && (index($0, "## [") == 1 || index($0, "[") == 1) { exit }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          test -s notes.md
+          prerelease=""
+          case "$GITHUB_REF_NAME" in v0.*|*-*) prerelease="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/SHA256SUMS \
+            --draft $prerelease --verify-tag \
+            --title "Heimdall $GITHUB_REF_NAME" --notes-file notes.md
