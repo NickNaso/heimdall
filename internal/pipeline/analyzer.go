@@ -23,9 +23,10 @@ type (
 )
 
 const (
-	AlertRateSpike    = alert.RateSpike
-	AlertNovelExec    = alert.NovelExec
-	AlertNovelConnect = alert.NovelConnect
+	AlertRateSpike      = alert.RateSpike
+	AlertNovelExec      = alert.NovelExec
+	AlertNovelConnect   = alert.NovelConnect
+	AlertSensorDegraded = alert.SensorDegraded
 
 	SignalNewBinary      = alert.SignalNewBinary
 	SignalSuspiciousPath = alert.SignalSuspiciousPath
@@ -104,6 +105,10 @@ type Analyzer struct {
 	lineages *ai.Novelty[lineageKey]
 	dests    *ai.Novelty[destKey]
 
+	// degraded marks the novelty sets that already raised sensor_degraded:
+	// one alert per set is enough, Evicted keeps counting in the stats.
+	degraded [numNoveltySets]bool
+
 	recent         map[uint32]recentExec // root pid (tgid) → recent novel_exec
 	recentOverflow uint64
 
@@ -141,6 +146,8 @@ func NewAnalyzer(cfg AnalyzerConfig, now time.Time) (*Analyzer, error) {
 		return nil, fmt.Errorf("analyzer: negative correlate %v", cfg.Correlate)
 	case cfg.MaxRecent <= 0:
 		return nil, fmt.Errorf("analyzer: maxRecent %d must be > 0", cfg.MaxRecent)
+	case cfg.MaxNovel < 2:
+		return nil, fmt.Errorf("analyzer: maxNovel %d must be >= 2", cfg.MaxNovel)
 	}
 	rates, err := ai.NewBaseline[rateKey](cfg.Baseline)
 	if err != nil {
@@ -179,6 +186,8 @@ func (a *Analyzer) ObserveExec(ev *probe.ExecEvent, now time.Time, emit func(Ale
 
 	newBinary := a.binaries.Observe(ev.Filename)
 	newLineage := a.lineages.Observe(lineageKey{Parent: ev.Pcomm, Child: ev.Comm})
+	a.checkNovelty(setBinaries, a.binaries.Evicted(), now, emit)
+	a.checkNovelty(setLineages, a.lineages.Evicted(), now, emit)
 	if a.Learning(now) {
 		return
 	}
@@ -236,6 +245,34 @@ func (a *Analyzer) ObserveExec(ev *probe.ExecEvent, now time.Time, emit func(Ale
 	emit(al)
 }
 
+// The novelty sets, for sensor_degraded alerts.
+const (
+	setBinaries = iota
+	setLineages
+	setDests
+	numNoveltySets
+)
+
+var noveltySetNames = [numNoveltySets]string{"binaries", "lineages", "destination ports"}
+
+// sensorDegradedScore puts the alert at the top of the scale: it may mean
+// that someone is flooding the sensor to make room for a payload.
+const sensorDegradedScore = 9
+
+// checkNovelty raises sensor_degraded the first time a novelty set evicts.
+// It is emitted during learning too: filling the sets while the sensor learns
+// is the cheapest moment to hide a payload. The hot path pays one comparison.
+func (a *Analyzer) checkNovelty(set int, evicted uint64, now time.Time, emit func(Alert)) {
+	if evicted == 0 || a.degraded[set] {
+		return
+	}
+	a.degraded[set] = true
+	emit(Alert{Time: now, Kind: AlertSensorDegraded, Score: sensorDegradedScore,
+		Message: fmt.Sprintf("novelty set %q is full (%d entries): the oldest entries are being evicted and will be reported as new again. "+
+			"A flood of new %s may be in progress; raise -max-novel if this host is simply busy",
+			noveltySetNames[set], a.cfg.MaxNovel, noveltySetNames[set])})
+}
+
 func (a *Analyzer) remember(pid uint32, r recentExec) {
 	if _, ok := a.recent[pid]; !ok && len(a.recent) >= a.cfg.MaxRecent {
 		a.recentOverflow++
@@ -250,6 +287,7 @@ func (a *Analyzer) remember(pid uint32, r recentExec) {
 func (a *Analyzer) ObserveConnect(ev *probe.ConnectEvent, now time.Time, emit func(Alert)) {
 	a.windowEvents++
 	newDest := a.dests.Observe(destKey{Comm: ev.Comm, Port: ev.Dport})
+	a.checkNovelty(setDests, a.dests.Evicted(), now, emit)
 	if a.Learning(now) {
 		return
 	}
@@ -315,6 +353,7 @@ type WindowStats struct {
 	Tracked     int    // keys with a baseline
 	Recent      int    // novel_execs still open for correlation
 	Overflowed  uint64 // keys ignored because of memory limits
+	Evicted     uint64 // novelty keys forgotten to stay bounded (cumulative): they alert again if seen
 	TaintErrors uint64 // failed kernel taint operations (cumulative)
 }
 
@@ -337,12 +376,12 @@ func (a *Analyzer) CloseWindow(now time.Time, emit func(Alert)) WindowStats {
 	}
 
 	st := WindowStats{
-		Events:  a.windowEvents,
-		Keys:    len(a.counts),
-		Tracked: a.rates.Keys(),
-		Recent:  len(a.recent),
-		Overflowed: a.rates.Overflow() + a.binaries.Overflow() + a.lineages.Overflow() +
-			a.dests.Overflow() + a.recentOverflow,
+		Events:      a.windowEvents,
+		Keys:        len(a.counts),
+		Tracked:     a.rates.Keys(),
+		Recent:      len(a.recent),
+		Overflowed:  a.rates.Overflow() + a.recentOverflow,
+		Evicted:     a.binaries.Evicted() + a.lineages.Evicted() + a.dests.Evicted(),
 		TaintErrors: a.taintErrors,
 	}
 	clear(a.counts)

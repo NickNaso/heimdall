@@ -4,6 +4,7 @@ package pipeline
 
 import (
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 	"unsafe"
@@ -529,5 +530,100 @@ func TestDecodeByKind(t *testing.T) {
 	raw = unsafe.Slice((*byte)(unsafe.Pointer(exec)), execEventSize)
 	if !decode(raw, &ev) || ev.Kind != probe.EventExec || CString(ev.Exec.Comm[:]) != "ls" {
 		t.Fatalf("valid exec not decoded: %+v", ev.Exec)
+	}
+}
+
+// GHSA-pq9w-hwf3-c2fc: flooding a novelty set must not hide a later payload.
+
+func newFloodAnalyzer(t *testing.T, learn time.Duration, t0 time.Time) *Analyzer {
+	t.Helper()
+	cfg := DefaultAnalyzerConfig()
+	cfg.Learn, cfg.MaxNovel = learn, 16
+	a, err := NewAnalyzer(cfg, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+// floodBinaries mimics the advisory's PoC: many distinct links to /bin/true
+// executed from /tmp, all with the same parent and comm.
+func floodBinaries(a *Analyzer, n int, now time.Time, emit func(Alert)) {
+	for i := 0; i < n; i++ {
+		ev := mkEvent("bash", "true", "/tmp/f"+strconv.Itoa(i), 1000)
+		ev.Pid = uint32(1000 + i)
+		a.ObserveExec(ev, now, emit)
+	}
+}
+
+func lastNovelExec(t *testing.T, c *collector) Alert {
+	t.Helper()
+	for i := len(c.alerts) - 1; i >= 0; i-- {
+		if c.alerts[i].Kind == AlertNovelExec {
+			return c.alerts[i]
+		}
+	}
+	t.Fatal("no novel_exec")
+	return Alert{}
+}
+
+func TestAnalyzerDetectsPayloadAfterBinaryFlood(t *testing.T) {
+	t0 := time.Unix(0, 0)
+	a := newFloodAnalyzer(t, 0, t0)
+	var c collector
+	floodBinaries(a, 1000, t0, c.emit)
+	a.ObserveExec(mkEvent("bash", "payload", "/tmp/payload", 1000), t0, c.emit)
+
+	got := lastNovelExec(t, &c)
+	if got.Path != "/tmp/payload" || !got.Signals.Has(SignalNewBinary|SignalSuspiciousPath) {
+		t.Fatalf("payload after the flood: want new_binary+suspicious_path, got %+v", got)
+	}
+	if n := c.count(AlertSensorDegraded); n != 1 {
+		t.Fatalf("want exactly one sensor_degraded for the binaries set, got %d", n)
+	}
+	if st := a.CloseWindow(t0, c.emit); st.Evicted == 0 {
+		t.Fatalf("the flood must show up in the stats: %+v", st)
+	}
+}
+
+func TestAnalyzerFloodDuringLearningIsReportedAndDoesNotBlind(t *testing.T) {
+	t0 := time.Unix(0, 0)
+	a := newFloodAnalyzer(t, time.Hour, t0)
+	var c collector
+	floodBinaries(a, 1000, t0, c.emit) // poison the learning period
+	if n := c.count(AlertSensorDegraded); n != 1 {
+		t.Fatalf("flooding during learning must raise sensor_degraded, got %d", n)
+	}
+	if n := c.count(AlertNovelExec); n != 0 {
+		t.Fatalf("no novelty alerts during learning, got %d", n)
+	}
+	after := t0.Add(2 * time.Hour)
+	a.ObserveExec(mkEvent("bash", "payload", "/tmp/payload", 1000), after, c.emit)
+	if got := lastNovelExec(t, &c); !got.Signals.Has(SignalNewBinary) {
+		t.Fatalf("payload after a poisoned learning period: want new_binary, got %+v", got)
+	}
+}
+
+func TestAnalyzerDetectsNewPortAfterPortFlood(t *testing.T) {
+	t0 := time.Unix(0, 0)
+	a := newFloodAnalyzer(t, 0, t0)
+	var c collector
+	for p := 1; p <= 1000; p++ {
+		a.ObserveConnect(mkConnect("curl", 300, [4]byte{10, 0, 0, 1}, uint16(p)), t0, c.emit)
+	}
+	c.alerts = nil
+	a.ObserveConnect(mkConnect("curl", 300, [4]byte{10, 0, 0, 1}, 4444), t0, c.emit)
+	if n := c.count(AlertNovelConnect); n != 1 || !c.alerts[0].Signals.Has(SignalNewDestPort) {
+		t.Fatalf("new port after the flood: want one novel_connect with new_dest_port, got %+v", c.alerts)
+	}
+}
+
+func TestNewAnalyzerRejectsTinyNoveltySets(t *testing.T) {
+	cfg := DefaultAnalyzerConfig()
+	for _, n := range []int{-1, 0, 1} {
+		cfg.MaxNovel = n
+		if _, err := NewAnalyzer(cfg, time.Unix(0, 0)); err == nil {
+			t.Errorf("MaxNovel=%d: want an error", n)
+		}
 	}
 }
