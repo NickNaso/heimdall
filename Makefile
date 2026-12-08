@@ -52,7 +52,7 @@ version:
 DIST_ARCHES ?= amd64 arm64
 dist: generate
 	rm -rf dist && mkdir -p dist
-	@set -e; for arch in $(DIST_ARCHES); do 		name=heimdall_$(VERSION)_linux_$$arch; 		mkdir -p dist/$$name; 		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath -ldflags "$(LDFLAGS)" -o dist/$$name/heimdall ./cmd/heimdall; 		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath -ldflags "$(LDFLAGS)" -o dist/$$name/heimdall-explain ./cmd/heimdall-explain; 		cp README.md CHANGELOG.md dist/$$name/; 		tar -C dist -czf dist/$$name.tar.gz --owner=0 --group=0 --numeric-owner $$name; 		rm -rf dist/$$name; 	done
+	@set -e; for arch in $(DIST_ARCHES); do 		name=heimdall_$(VERSION)_linux_$$arch; 		mkdir -p dist/$$name; 		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath -ldflags "$(LDFLAGS)" -o dist/$$name/heimdall ./cmd/heimdall; 		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath -ldflags "$(LDFLAGS)" -o dist/$$name/heimdall-explain ./cmd/heimdall-explain; 		cp LICENSE README.md CHANGELOG.md dist/$$name/; 		tar -C dist -czf dist/$$name.tar.gz --owner=0 --group=0 --numeric-owner $$name; 		rm -rf dist/$$name; 	done
 	cd dist && sha256sum *.tar.gz > SHA256SUMS
 
 run: build

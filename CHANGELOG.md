@@ -34,6 +34,7 @@ First tagged release.
 - `-version` flag on both binaries; release builds inject the version, commit and
   build date with `-ldflags`.
 - Release archives for linux/amd64 and linux/arm64 with SHA256 checksums.
+- Apache License 2.0 for the project; the eBPF programs in `bpf/` stay GPL-2.0.
 
 ### Security
 

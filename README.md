@@ -511,5 +511,7 @@ Verify a downloaded archive with `sha256sum -c SHA256SUMS --ignore-missing`.
 
 ## License
 
-The eBPF programs are licensed under GPL-2.0, as required for programs that use
-GPL-only kernel helpers. A license for the Go code has not been chosen yet.
+Heimdall is licensed under the [Apache License 2.0](LICENSE), except the eBPF
+programs in `bpf/`, which are licensed under GPL-2.0 (see their SPDX headers), as
+required for programs that use GPL-only kernel helpers. The compiled eBPF bytecode
+embedded in the binaries keeps its GPL-2.0 license.
