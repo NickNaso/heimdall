@@ -10,10 +10,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/NickNaso/heimdall/internal/alert"
+	"github.com/NickNaso/heimdall/internal/textsafe"
 )
 
 // Explainer produces a readable diagnosis of an alert chain.
@@ -148,28 +147,14 @@ func shellQuote(s string) string {
 
 // pasteSafe reports whether s can be shown inside a command meant to be copied
 // into a terminal. Control characters (newline, CR, ESC, DEL, C1) could split
-// the command or rewrite what the terminal shows, and invalid UTF-8 could be
-// rendered differently from the bytes that get pasted.
-func pasteSafe(s string) bool {
-	if !utf8.ValidString(s) {
-		return false
-	}
-	for _, r := range s {
-		if unicode.IsControl(r) {
-			return false
-		}
-	}
-	return true
-}
+// the command or rewrite what the terminal shows, bidi controls could reorder
+// it, and invalid UTF-8 could be rendered differently from the bytes that get
+// pasted.
+func pasteSafe(s string) bool { return textsafe.IsClean(s) }
 
 // displaySafe returns s ready for a human-readable report line: unchanged when
-// it is paste-safe, otherwise escaped as an ASCII Go string literal.
-func displaySafe(s string) string {
-	if pasteSafe(s) {
-		return s
-	}
-	return strconv.QuoteToASCII(s)
-}
+// it is clean, otherwise escaped as an ASCII Go string literal.
+func displaySafe(s string) string { return textsafe.Line(s) }
 
 // ModelOutputWarning heads every report written by a model: the model read
 // attacker-controlled data, so the commands it suggests cannot be escaped and

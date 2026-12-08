@@ -337,17 +337,17 @@ Example of an `offline` report for the payload chain above:
 
 ```
 === Chain pid 6644 · severity high · score 7.0 · 3 alerts · offline ===
-What happened: chain rooted at pid 6644, 3 alerts.
-  - bash executed /tmp/payload (pid 6644) [new binary, volatile path, new lineage]
-  - payload executed /usr/bin/curl (pid 6645) [new lineage, descendant of anomalous exec]
-  - curl (pid 6645) connected to 127.0.0.1:4444 [new destination port, after anomalous exec]
-Severity: high (highest score 7.0).
-What to check:
-  - chain processes still running: ps -o pid,ppid,user,lstart,cmd --ppid 6644 -p 6644
-  - origin and fingerprint of the binary: ls -la -- '/tmp/payload' && sha256sum -- '/tmp/payload'
-  - origin and fingerprint of the binary: ls -la -- '/usr/bin/curl' && sha256sum -- '/usr/bin/curl'
-  - connections to 127.0.0.1:4444: ss -tnp | grep -F -- '127.0.0.1:4444'
-Possible false positives: installers or builds that run freshly compiled or downloaded temporary binaries.
+| What happened: chain rooted at pid 6644, 3 alerts.
+|   - bash executed /tmp/payload (pid 6644) [new binary, volatile path, new lineage]
+|   - payload executed /usr/bin/curl (pid 6645) [new lineage, descendant of anomalous exec]
+|   - curl (pid 6645) connected to 127.0.0.1:4444 [new destination port, after anomalous exec]
+| Severity: high (highest score 7.0).
+| What to check:
+|   - chain processes still running: ps -o pid,ppid,user,lstart,cmd --ppid 6644 -p 6644
+|   - origin and fingerprint of the binary: ls -la -- '/tmp/payload' && sha256sum -- '/tmp/payload'
+|   - origin and fingerprint of the binary: ls -la -- '/usr/bin/curl' && sha256sum -- '/usr/bin/curl'
+|   - connections to 127.0.0.1:4444: ss -tnp | grep -F -- '127.0.0.1:4444'
+| Possible false positives: installers or builds that run freshly compiled or downloaded temporary binaries.
 ```
 
 Severity is derived from the chain's highest score: `low` (< 5), `medium` (≥ 5), `high` (≥ 7),
@@ -405,6 +405,12 @@ Heimdall observes hostile activity, so it treats everything it observes as hosti
   by a model (`ollama`, `agent`) start with a warning line: the model read
   attacker-controlled data, its commands cannot be escaped, and you must read each one
   in full before running it, especially as root.
+- **Terminal output is escaped.** File names and process names are chosen by the watched
+  processes and can contain newlines, `ESC` sequences or bidi controls. In text mode, in
+  `heimdall-explain` reports and in model answers, such strings are shown escaped (as a quoted
+  Go literal or as `\xNN`), so they cannot forge an `ALERT` line or rewrite the screen. Report
+  bodies are indented with `| ` so no line of them can pass for a header. JSON output is
+  escaped by `encoding/json`.
 - **No secrets on the command line.** API keys are read from the environment variable
   named by `-api-key-env`.
 - **Local by default.** The default endpoints point to `127.0.0.1`; data leaves the

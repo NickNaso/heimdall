@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/NickNaso/heimdall/internal/pipeline"
 	"github.com/NickNaso/heimdall/internal/probe"
+	"github.com/NickNaso/heimdall/internal/textsafe"
 )
 
 type config struct {
@@ -141,7 +143,7 @@ func run(cfg config) error {
 			}
 			return
 		}
-		fmt.Fprintf(w, "ALERT %-13s score=%-5.1f %s\n", a.Kind, a.Score, a.Message)
+		writeAlert(w, &a)
 	}
 	learning := an.Learning(time.Now())
 	var lastEvicted uint64
@@ -213,19 +215,31 @@ loop:
 	return errors.Join(outErr, <-srcErr)
 }
 
+// Text mode prints strings chosen by the watched processes (file names, comm):
+// every one goes through textsafe, so that a newline cannot forge an ALERT
+// line and escape sequences cannot rewrite the screen. JSON mode needs no
+// escaping: encoding/json escapes control characters itself.
+
+// writeAlert writes one alert line; write errors stay in the bufio.Writer and
+// are detected on the next Flush.
+func writeAlert(w io.Writer, a *pipeline.Alert) {
+	fmt.Fprintf(w, "ALERT %-13s score=%-5.1f %s\n", a.Kind, a.Score, textsafe.Line(a.Message))
+}
+
 // printEvent writes one line per event; write errors stay in the
 // bufio.Writer and are detected on the next Flush.
-func printEvent(w *bufio.Writer, ev *pipeline.Event) {
+func printEvent(w io.Writer, ev *pipeline.Event) {
 	switch ev.Kind {
 	case probe.EventExec:
 		e := &ev.Exec
 		fmt.Fprintf(w, "%-12.6f %-7s %-7d %-7d %-6d %-16s %-16s %s\n",
 			float64(e.TsNs)/1e9, "exec", e.Pid, e.Ppid, e.Uid,
-			pipeline.CString(e.Pcomm[:]), pipeline.CString(e.Comm[:]), pipeline.CString(e.Filename[:]))
+			textsafe.Line(pipeline.CString(e.Pcomm[:])), textsafe.Line(pipeline.CString(e.Comm[:])),
+			textsafe.Line(pipeline.CString(e.Filename[:])))
 	case probe.EventConnect:
 		c := &ev.Connect
 		fmt.Fprintf(w, "%-12.6f %-7s %-7d %-7s %-6d %-16s %-16s %s\n",
 			float64(c.TsNs)/1e9, "connect", c.Pid, "-", c.Uid,
-			"-", pipeline.CString(c.Comm[:]), pipeline.DestString(c))
+			"-", textsafe.Line(pipeline.CString(c.Comm[:])), pipeline.DestString(c))
 	}
 }
