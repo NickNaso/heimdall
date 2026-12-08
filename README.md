@@ -339,9 +339,9 @@ What happened: chain rooted at pid 6644, 3 alerts.
 Severity: high (highest score 7.0).
 What to check:
   - chain processes still running: ps -o pid,ppid,user,lstart,cmd --ppid 6644 -p 6644
-  - origin and fingerprint of the binary: ls -la "/tmp/payload" && sha256sum "/tmp/payload"
-  - origin and fingerprint of the binary: ls -la "/usr/bin/curl" && sha256sum "/usr/bin/curl"
-  - connections to 127.0.0.1:4444: ss -tnp | grep "127.0.0.1:4444"
+  - origin and fingerprint of the binary: ls -la -- '/tmp/payload' && sha256sum -- '/tmp/payload'
+  - origin and fingerprint of the binary: ls -la -- '/usr/bin/curl' && sha256sum -- '/usr/bin/curl'
+  - connections to 127.0.0.1:4444: ss -tnp | grep -F -- '127.0.0.1:4444'
 Possible false positives: installers or builds that run freshly compiled or downloaded temporary binaries.
 ```
 
@@ -393,6 +393,13 @@ Heimdall observes hostile activity, so it treats everything it observes as hosti
   time-limited and truncated (4 KiB). Unknown or failing tools become error messages for
   the model, never actions. There is deliberately no way to define new tools (such as
   shell commands) from configuration.
+- **Suggested commands are data too.** Paths and addresses in the `offline` report's
+  "What to check" commands are single-quoted for the shell, so `$(...)`, backticks and
+  `$VAR` in a file name stay literal. A value with control characters or invalid UTF-8
+  gets no paste-ready command, only an escaped form to inspect by hand. Reports written
+  by a model (`ollama`, `agent`) start with a warning line: the model read
+  attacker-controlled data, its commands cannot be escaped, and you must read each one
+  in full before running it, especially as root.
 - **No secrets on the command line.** API keys are read from the environment variable
   named by `-api-key-env`.
 - **Local by default.** The default endpoints point to `127.0.0.1`; data leaves the
