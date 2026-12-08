@@ -40,6 +40,7 @@ ALERT novel_connect score=7.0   curl → 127.0.0.1:4444 [new destination port, a
 - [Security model](#security-model)
 - [Project layout](#project-layout)
 - [Development](#development)
+- [Versioning and releases](#versioning-and-releases)
 - [Known limitations](#known-limitations)
 - [Roadmap](#roadmap)
 
@@ -238,6 +239,9 @@ sudo ./bin/heimdall [flags]
 | `make vmlinux` | Dumps `bpf/vmlinux.h` from the running kernel's BTF (atomically). |
 | `make generate` | Runs `bpf2go` to compile the eBPF programs and generate Go bindings. |
 | `make build` | Builds `bin/heimdall` and `bin/heimdall-explain` as static binaries. |
+| `make test` | Generates the eBPF bindings and runs `go test ./...`. |
+| `make dist` | Builds release archives for linux/amd64 and linux/arm64 into `dist/`, with `SHA256SUMS`. |
+| `make version` | Prints the version that a build would embed (`git describe`). |
 | `make run` | Builds and runs `sudo ./bin/heimdall`. |
 | `make clean` | Removes binaries and generated files. |
 
@@ -458,6 +462,35 @@ sudo ./bin/heimdall -quiet -window 2s -learn 8s
 # in another shell, after the learning period:
 cp /bin/bash /tmp/payload && /tmp/payload -c 'curl -s -m1 http://127.0.0.1:4444/; true'
 ```
+
+## Versioning and releases
+
+Heimdall follows [Semantic Versioning](https://semver.org). Releases are git tags
+`vX.Y.Z`; every change is recorded in [CHANGELOG.md](CHANGELOG.md). While the major
+version is 0, a minor release may change flags, alert formats and defaults.
+
+Both binaries print their build identity:
+
+```bash
+./bin/heimdall -version
+# heimdall v0.0.1 (99a24ea495dd) built 2026-12-08T18:00:00Z go1.25.0 linux/amd64
+```
+
+`make build` embeds `git describe --tags --always --dirty`; override it with
+`make build VERSION=v0.0.1`. A plain `go build` falls back to the commit that Go
+records in the binary.
+
+To cut a release:
+
+1. Move the `[Unreleased]` entries of `CHANGELOG.md` under a new `[X.Y.Z] - date`
+   section and merge that change to `main`.
+2. Tag the merge commit and push the tag: `git tag -a vX.Y.Z -m "vX.Y.Z" && git push origin vX.Y.Z`.
+3. The [release workflow](.github/workflows/release.yml) tests the code, builds the
+   linux/amd64 and linux/arm64 archives with `SHA256SUMS`, and opens a **draft**
+   release with the changelog section as notes.
+4. Review the draft on GitHub and publish it.
+
+Verify a downloaded archive with `sha256sum -c SHA256SUMS --ignore-missing`.
 
 ## Known limitations
 

@@ -25,6 +25,7 @@ import (
 	"github.com/NickNaso/heimdall/internal/ai/explain"
 	"github.com/NickNaso/heimdall/internal/alert"
 	"github.com/NickNaso/heimdall/internal/textsafe"
+	"github.com/NickNaso/heimdall/internal/version"
 )
 
 type config struct {
@@ -36,6 +37,7 @@ type config struct {
 	fallback  bool
 	queue     int
 	collector explain.CollectorConfig
+	version   bool
 
 	// agent backend
 	agent     explain.AgentConfig
@@ -59,7 +61,11 @@ func parseFlags() (config, error) {
 	flag.IntVar(&cfg.queue, "queue", 1024, "alerts waiting to be grouped (beyond it: dropped and counted)")
 	flag.DurationVar(&cfg.collector.Settle, "settle", cfg.collector.Settle, "quiet time after a chain's last alert before it is closed")
 	flag.Float64Var(&cfg.collector.MinScore, "min-score", cfg.collector.MinScore, "minimum highest score for a chain to be explained")
+	flag.BoolVar(&cfg.version, "version", false, "print the version and exit")
 	flag.Parse()
+	if cfg.version {
+		return cfg, nil
+	}
 
 	switch {
 	case cfg.backend != "offline" && cfg.backend != "ollama" && cfg.backend != "agent":
@@ -76,6 +82,10 @@ func parseFlags() (config, error) {
 
 func main() {
 	cfg, err := parseFlags()
+	if err == nil && cfg.version {
+		fmt.Println("heimdall-explain", version.String())
+		return
+	}
 	if err == nil {
 		err = run(cfg)
 	}
