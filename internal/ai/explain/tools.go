@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -265,7 +266,7 @@ func (t fileInfoTool) Run(ctx context.Context, ch Chain, raw json.RawMessage) (s
 		return b.String(), nil
 	}
 	if !li.Mode().IsRegular() {
-		return b.String(), nil // no hashing of devices, pipes or sockets: they could block
+		return b.String(), nil // devices, pipes and sockets are never opened: they could block
 	}
 	if li.Size() > t.maxHash {
 		fmt.Fprintf(&b, "sha256 not computed: file larger than %d bytes\n", t.maxHash)
@@ -280,6 +281,14 @@ func (t fileInfoTool) Run(ctx context.Context, ch Chain, raw json.RawMessage) (s
 	return b.String(), nil
 }
 
+// beforeOpen is nil outside tests. Tests set it to swap the file between the
+// Lstat and the open, the window an attacker races for.
+var beforeOpen func()
+
+// errFileChanged reports that the path no longer names the regular file that
+// Lstat examined.
+var errFileChanged = errors.New("the file changed during inspection")
+
 func fileKind(m fs.FileMode) string {
 	switch {
 	case m.IsRegular():
@@ -293,11 +302,22 @@ func fileKind(m fs.FileMode) string {
 	}
 }
 
-// hashFile computes the SHA-256, checking that the opened file is the same
-// one examined with Lstat (no swap for a symlink in between).
+// hashFile computes the SHA-256 of the regular file that Lstat examined.
+//
+// The attacker controls the path and can replace it at any moment, for example
+// with a FIFO, whose open(O_RDONLY) would block until a writer appears, beyond
+// the reach of any context. So the path is opened without blocking and without
+// following a final symlink, and the descriptor is trusted only after fstat
+// shows it is a regular file and the same inode Lstat saw. Only then is it read.
 func hashFile(ctx context.Context, path string, li fs.FileInfo, max int64) (sum string, err error) {
-	f, err := os.Open(path)
+	if beforeOpen != nil {
+		beforeOpen()
+	}
+	f, err := openNoBlock(path)
 	if err != nil {
+		if errors.Is(err, syscall.ELOOP) || errors.Is(err, fs.ErrNotExist) {
+			return "", errFileChanged // replaced by a symlink, or removed
+		}
 		return "", err
 	}
 	defer func() {
@@ -309,8 +329,8 @@ func hashFile(ctx context.Context, path string, li fs.FileInfo, max int64) (sum 
 	if err != nil {
 		return "", err
 	}
-	if !os.SameFile(li, fi) {
-		return "", errors.New("the file changed during inspection")
+	if !fi.Mode().IsRegular() || !os.SameFile(li, fi) {
+		return "", errFileChanged
 	}
 	h := sha256.New()
 	buf := make([]byte, 256<<10)

@@ -54,6 +54,18 @@ func TestFileInfoHashesChainFile(t *testing.T) {
 	}
 }
 
+func TestFileInfoHashesEmptyFile(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "empty")
+	if err := os.WriteFile(p, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(nil)
+	out, err := runTool(t, fileInfoTool{maxHash: testMaxHash}, chainWithPath(p), `{"path":"`+filepath.ToSlash(p)+`"}`)
+	if err != nil || !strings.Contains(out, "size=0") || !strings.Contains(out, "sha256="+hex.EncodeToString(sum[:])) {
+		t.Fatalf("got %q err=%v", out, err)
+	}
+}
+
 func TestFileInfoRejectsPathsOutsideChain(t *testing.T) {
 	for name, args := range map[string]string{
 		"outside the chain": `{"path":"/etc/shadow"}`,
