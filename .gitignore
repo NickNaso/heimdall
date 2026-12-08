@@ -1,0 +1,6 @@
+/bin/
+bpf/vmlinux.h
+bpf/vmlinux.h.tmp
+internal/probe/exec_*_bpfel.o
+internal/probe/exec_*_bpfel.go
+.cto-toolkit
