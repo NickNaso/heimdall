@@ -251,7 +251,7 @@ sudo ./bin/heimdall [flags]
 
 | Program | Hook | Emits |
 |---|---|---|
-| `handle_exec` | `tracepoint/sched/sched_process_exec` | `exec_event` (328 B): pid, ppid, uid, gid, cgroup, comm, parent comm, filename, chain root |
+| `handle_exec` | `tracepoint/sched/sched_process_exec` | `exec_event` (1872 B): pid, ppid, uid, gid, cgroup, comm, parent comm, filename, executable path, working directory, chain root |
 | `handle_sock_state` | `tracepoint/sock/inet_sock_set_state` | `connect_event` (72 B): only TCP transitions to `SYN_SENT`, IPv4 and IPv6 |
 | `handle_fork` | `tp_btf/sched_process_fork` | nothing; propagates the chain mark from parent to child process (not to threads) |
 | `handle_exit` | `tracepoint/sched/sched_process_exit` | nothing; removes the process from the chain map |
@@ -274,7 +274,7 @@ kernel and user-space layouts cannot drift apart.
 | Signal (printed label) | JSON name | Meaning | Weight |
 |---|---|---|---|
 | new binary | `new_binary` | Executable never seen after the learning period | 1 |
-| volatile path | `suspicious_path` | The new binary lives in `/tmp`, `/var/tmp`, `/dev/shm`, `/run/user`, an fd or a memfd | 2 |
+| volatile path | `suspicious_path` | The new binary lives in `/tmp`, `/var/tmp`, `/dev/shm`, `/run/user`, an fd or a memfd (checked on the absolute path and on the resolved executable), or is run relative to a directory too deep to resolve | 2 |
 | new lineage | `new_lineage` | Parent→child pair never seen (for example `nginx → sh`) | 1 |
 | new destination port | `new_dest_port` | The program connects to a port it never used | 1 |
 | after anomalous exec | `after_novel_exec` | The process, or the root of its chain, had a `novel_exec` within `-correlate`; consumed once per chain | 2 |

@@ -9,6 +9,15 @@ and defaults.
 
 ## [Unreleased]
 
+### Fixed
+
+- Relative and non-canonical exec paths (`./payload`, `//tmp/x`,
+  `/var/../tmp/x`) and symlinks to a binary in a volatile directory now get
+  `suspicious_path`. Alerts report an absolute path where it can be resolved,
+  and one file reached by different spellings is one `new_binary` (except
+  through symlinks or `..`).
+  ([#3](https://github.com/NickNaso/heimdall/issues/3))
+
 ## [0.0.1] - 2026-12-08
 
 First tagged release.

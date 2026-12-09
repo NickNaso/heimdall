@@ -8,7 +8,6 @@ import (
 	"net/netip"
 	"strings"
 	"time"
-	"unsafe"
 
 	"github.com/NickNaso/heimdall/internal/ai"
 	"github.com/NickNaso/heimdall/internal/alert"
@@ -101,7 +100,7 @@ type Analyzer struct {
 	counts   map[rateKey]uint64
 	rates    *ai.Baseline[rateKey]
 	devs     []ai.Deviation[rateKey]
-	binaries *ai.Novelty[[256]int8]
+	binaries *ai.Novelty[binaryKey]
 	lineages *ai.Novelty[lineageKey]
 	dests    *ai.Novelty[destKey]
 
@@ -116,6 +115,8 @@ type Analyzer struct {
 	taintErrors uint64
 
 	windowEvents uint64
+
+	pathBuf []byte // scratch space for the binary key, reused across events
 }
 
 // SetTainter wires up taint marking in the kernel. Without it, correlation
@@ -158,7 +159,7 @@ func NewAnalyzer(cfg AnalyzerConfig, now time.Time) (*Analyzer, error) {
 		learnEnd: now.Add(cfg.Learn),
 		counts:   make(map[rateKey]uint64),
 		rates:    rates,
-		binaries: ai.NewNovelty[[256]int8](cfg.MaxNovel),
+		binaries: ai.NewNovelty[binaryKey](cfg.MaxNovel),
 		lineages: ai.NewNovelty[lineageKey](cfg.MaxNovel),
 		dests:    ai.NewNovelty[destKey](cfg.MaxNovel),
 		recent:   make(map[uint32]recentExec),
@@ -179,12 +180,12 @@ func (a *Analyzer) Observe(ev *Event, now time.Time, emit func(Alert)) {
 }
 
 // ObserveExec updates the current window and reports novelties right away.
-// It takes a pointer to avoid copying the 328-byte event.
+// It takes a pointer to avoid copying the large event.
 func (a *Analyzer) ObserveExec(ev *probe.ExecEvent, now time.Time, emit func(Alert)) {
 	a.counts[rateKey{Comm: ev.Comm, Uid: ev.Uid}]++
 	a.windowEvents++
 
-	newBinary := a.binaries.Observe(ev.Filename)
+	newBinary := a.binaries.Observe(a.binaryKey(ev))
 	newLineage := a.lineages.Observe(lineageKey{Parent: ev.Pcomm, Child: ev.Comm})
 	a.checkNovelty(setBinaries, a.binaries.Evicted(), now, emit)
 	a.checkNovelty(setLineages, a.lineages.Evicted(), now, emit)
@@ -203,15 +204,16 @@ func (a *Analyzer) ObserveExec(ev *probe.ExecEvent, now time.Time, emit func(Ale
 	}
 
 	var sig Signal
-	path := CString(ev.Filename[:])
+	execPath := a.resolveExec(ev)
 	if newBinary {
 		sig |= SignalNewBinary
 		// The path only counts when the binary is new: an executable in /tmp
 		// already seen during learning is part of the host's normal behaviour.
-		if suspiciousPath(path) {
+		if execPath.suspicious {
 			sig |= SignalSuspiciousPath
 		}
 	}
+	path := execPath.path
 	if newLineage {
 		sig |= SignalNewLineage
 	}
@@ -403,10 +405,13 @@ func suspiciousPath(p string) bool {
 }
 
 // CString converts a NUL-terminated kernel char[] (int8 in Go) to a string.
-func CString(b []int8) string {
-	bs := unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(b))), len(b))
+func CString(b []int8) string { return string(cBytes(b)) }
+
+// cBytes returns the bytes of a kernel char[] up to the NUL, without copying.
+func cBytes(b []int8) []byte {
+	bs := asBytes(b)
 	if i := bytes.IndexByte(bs, 0); i >= 0 {
 		bs = bs[:i]
 	}
-	return string(bs)
+	return bs
 }
