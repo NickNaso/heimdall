@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package ai holds the hot-path scoring engine: deterministic statistical
 // primitives in pure Go, with no allocation per observation.
 package ai

@@ -1,10 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package explain
 
 import (
 	"context"
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -131,86 +130,5 @@ func TestBuildPromptWrapsObservedDataAndOmitsMessage(t *testing.T) {
 	}
 	if !strings.Contains(p, `"after_novel_exec"`) {
 		t.Fatal("signals must appear with their stable names")
-	}
-}
-
-func TestOllamaExplainSuccess(t *testing.T) {
-	var got ollamaRequest
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/chat" || r.Method != http.MethodPost {
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
-		}
-		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
-			t.Errorf("body: %v", err)
-		}
-		if err := json.NewEncoder(w).Encode(ollamaResponse{Message: ollamaMessage{Role: "assistant", Content: "diagnosis"}}); err != nil {
-			t.Errorf("response: %v", err)
-		}
-	}))
-	defer srv.Close()
-
-	out, err := NewOllama(srv.URL+"/", "m1", 5*time.Second).Explain(context.Background(), testChain())
-	if err != nil || out != "diagnosis" {
-		t.Fatalf("got %q err=%v", out, err)
-	}
-	if got.Model != "m1" || got.Stream || len(got.Messages) != 2 || got.Messages[0].Role != "system" {
-		t.Fatalf("non-conforming request to Ollama: %+v", got)
-	}
-}
-
-func TestOllamaExplainErrors(t *testing.T) {
-	for name, body := range map[string]struct {
-		status int
-		text   string
-	}{
-		"http 404": {http.StatusNotFound, `{"error":"model not found"}`},
-		"non json": {http.StatusOK, "<html>"},
-		"empty":    {http.StatusOK, `{"message":{"content":"  "}}`},
-	} {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(body.status)
-			if _, err := w.Write([]byte(body.text)); err != nil {
-				t.Errorf("%s: writing the response: %v", name, err)
-			}
-		}))
-		_, err := NewOllama(srv.URL, "m", 5*time.Second).Explain(context.Background(), testChain())
-		srv.Close()
-		if err == nil {
-			t.Errorf("%s: want an error", name)
-		}
-	}
-}
-
-func TestOllamaExplainHonoursContext(t *testing.T) {
-	// The handler does not answer until the test ends. release must be closed
-	// before srv.Close (defers run in reverse), which would otherwise wait for
-	// the handler forever.
-	release := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		select {
-		case <-release:
-		case <-r.Context().Done():
-		}
-	}))
-	defer srv.Close()
-	defer close(release)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	start := time.Now()
-	if _, err := NewOllama(srv.URL, "m", time.Minute).Explain(ctx, testChain()); err == nil {
-		t.Fatal("want an error for an expired context")
-	}
-	if time.Since(start) > 5*time.Second {
-		t.Fatal("the request must stop with the context")
-	}
-}
-
-func TestOllamaUnreachable(t *testing.T) {
-	srv := httptest.NewServer(http.NotFoundHandler())
-	url := srv.URL
-	srv.Close() // closed port
-	if _, err := NewOllama(url, "m", time.Second).Explain(context.Background(), testChain()); err == nil {
-		t.Fatal("want an error when Ollama is unreachable")
 	}
 }

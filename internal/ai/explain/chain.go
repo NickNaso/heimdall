@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package explain is Heimdall's cold path: it groups alerts by process chain
 // and asks a model (an LLM or offline rules) for a diagnosis.
 // It is fully decoupled from the hot path: it reads the JSON alerts produced
@@ -18,6 +20,9 @@ type Chain struct {
 	MaxScore float64
 	First    time.Time
 	Last     time.Time // when the last alert was received (collector's clock)
+	FollowUp bool      // reopened: the earlier alerts are included as context
+
+	newScore float64 // highest score since the chain was (re)opened
 }
 
 // CollectorConfig tunes when a chain is "closed" and worth a diagnosis.
@@ -26,16 +31,20 @@ type CollectorConfig struct {
 	MinScore  float64       // minimum highest score for the chain to be explained
 	MaxChains int           // chains open at the same time (bounded memory)
 	MaxAlerts int           // alerts kept per chain
+	Remember  time.Duration // how long a closed chain is kept for late alerts
 }
 
 func DefaultCollectorConfig() CollectorConfig {
-	return CollectorConfig{Settle: 5 * time.Second, MinScore: 5, MaxChains: 1024, MaxAlerts: 32}
+	return CollectorConfig{Settle: 5 * time.Second, MinScore: 5, MaxChains: 1024, MaxAlerts: 32, Remember: 2 * time.Minute}
 }
 
 // Collector accumulates alerts per chain. Not safe for concurrent use.
 type Collector struct {
 	cfg    CollectorConfig
 	chains map[uint32]*Chain
+
+	closed map[uint32]Chain // recently closed, at most MaxChains
+	urgent []Chain          // sensor_degraded: no chain, reported at once
 
 	ignored uint64 // alerts without a chain (rate_spike)
 	dropped uint64 // alerts lost to the memory limits
@@ -48,12 +57,21 @@ func NewCollector(cfg CollectorConfig) *Collector {
 	if cfg.MaxAlerts <= 0 {
 		cfg.MaxAlerts = 1
 	}
-	return &Collector{cfg: cfg, chains: make(map[uint32]*Chain)}
+	return &Collector{cfg: cfg, chains: make(map[uint32]*Chain), closed: make(map[uint32]Chain)}
 }
 
 // Add assigns the alert to its chain. rate_spike alerts are statistical and
-// belong to no chain: they are counted and ignored.
+// belong to no chain: they are counted and ignored. sensor_degraded belongs to
+// none either, but is always handed out by the next Ready or Drain.
 func (c *Collector) Add(a alert.Alert, now time.Time) {
+	if a.Kind == alert.SensorDegraded {
+		if len(c.urgent) >= c.cfg.MaxChains {
+			c.dropped++
+			return
+		}
+		c.urgent = append(c.urgent, Chain{Alerts: []alert.Alert{a}, MaxScore: a.Score, First: now, Last: now})
+		return
+	}
 	id := a.ChainID()
 	if id == 0 {
 		c.ignored++
@@ -66,14 +84,32 @@ func (c *Collector) Add(a alert.Alert, now time.Time) {
 			return
 		}
 		ch = &Chain{ID: id, First: now}
+		if old, ok := c.closed[id]; ok && now.Sub(old.Last) <= c.cfg.Remember {
+			*ch = old
+			ch.newScore = 0
+			ch.FollowUp = old.MaxScore >= c.cfg.MinScore // it was reported
+			delete(c.closed, id)
+		}
 		c.chains[id] = ch
 	}
 	ch.Last = now
+	ch.newScore = max(ch.newScore, a.Score)
 	if a.Score > ch.MaxScore {
 		ch.MaxScore = a.Score
 	}
 	if len(ch.Alerts) >= c.cfg.MaxAlerts {
 		c.dropped++
+		// Keep the most severe: drop the oldest of the lowest score, so that a
+		// flood of minor alerts cannot push out the connection that matters.
+		low := 0
+		for i := range ch.Alerts {
+			if ch.Alerts[i].Score < ch.Alerts[low].Score {
+				low = i
+			}
+		}
+		if ch.Alerts[low].Score < a.Score {
+			ch.Alerts = append(append(ch.Alerts[:low:low], ch.Alerts[low+1:]...), a)
+		}
 		return
 	}
 	ch.Alerts = append(ch.Alerts, a)
@@ -83,6 +119,11 @@ func (c *Collector) Add(a alert.Alert, now time.Time) {
 // is high enough, in arrival order, and removes them. Closed chains below
 // the threshold are discarded.
 func (c *Collector) Ready(now time.Time) []Chain {
+	for id, ch := range c.closed {
+		if now.Sub(ch.Last) > c.cfg.Remember {
+			delete(c.closed, id)
+		}
+	}
 	return c.take(func(ch *Chain) bool { return now.Sub(ch.Last) >= c.cfg.Settle })
 }
 
@@ -98,11 +139,18 @@ func (c *Collector) take(closed func(*Chain) bool) []Chain {
 			continue
 		}
 		delete(c.chains, id)
-		if ch.MaxScore >= c.cfg.MinScore {
+		if c.cfg.Remember > 0 && len(c.closed) < c.cfg.MaxChains {
+			c.closed[id] = *ch
+		}
+		// Earlier alerts are context only: a follow-up needs a new alert that
+		// is worth explaining by itself.
+		if ch.newScore >= c.cfg.MinScore {
 			out = append(out, *ch)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].First.Before(out[j].First) })
+	out = append(c.urgent, out...)
+	c.urgent = nil
 	return out
 }
 

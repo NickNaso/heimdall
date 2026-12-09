@@ -93,11 +93,9 @@ flowchart LR
         COL["Collector<br/>groups alerts by chain"]
         EXP{"backend"}
         OFF["offline<br/>rules"]
-        OLL["ollama<br/>static prompt"]
         AG["agent<br/>tool-calling loop"]
         COL --> EXP
         EXP --> OFF
-        EXP --> OLL
         EXP --> AG
     end
 
@@ -105,7 +103,6 @@ flowchart LR
     AN -- "taint(pid)" --> TAINT
     OUT -- "pipe: -json" --> COL
     AG <--> LLM["OpenAI-compatible LLM<br/>(e.g. Ollama /v1)"]
-    OLL <--> LLM
 ```
 
 The system is split along the two speeds it has to run at:
@@ -132,7 +129,7 @@ Microsoft kernel) or a Linux VM.
 | BTF at `/sys/kernel/btf/vmlinux` | CO-RE relocations and `vmlinux.h` generation |
 | `clang`, `llvm`, `libbpf-dev`, `bpftool`, `make` | building the eBPF programs |
 | Go ≥ 1.25 (1.27 recommended) | building the user-space binaries |
-| Optional: [Ollama](https://ollama.com) | LLM-based diagnosis (`ollama` and `agent` backends) |
+| Optional: [Ollama](https://ollama.com) | LLM-based diagnosis (`agent` backend) |
 
 ### Setting up WSL2 (Ubuntu 24.04)
 
@@ -217,15 +214,15 @@ sudo ./bin/heimdall [flags]
 | Flag | Default | Description |
 |---|---|---|
 | `-in` | `-` | Input file of JSON-line alerts (`-` is stdin). |
-| `-backend` | `offline` | `offline` (rules), `ollama` (LLM, static prompt) or `agent` (LLM with read-only tools). |
-| `-model` | `qwen2.5:7b` | Model name for `ollama` and `agent`. |
-| `-ollama-url` | `http://127.0.0.1:11434` | Ollama API (`ollama` backend). |
+| `-backend` | `offline` | `offline` (rules) or `agent` (LLM with read-only tools). |
+| `-model` | `qwen2.5:7b` | Model name (`agent` backend). |
 | `-base-url` | `http://127.0.0.1:11434/v1` | OpenAI-compatible endpoint (`agent` backend). |
 | `-api-key-env` | | Name of the environment variable holding the API key. The key itself never goes on the command line. |
 | `-tools` | `chain_alerts,process_info,file_info` | Tools the agent may call, comma-separated. Empty means none. |
 | `-max-steps` | `6` | Maximum model requests per chain; on the last one no tools are offered. |
 | `-tool-timeout` | `5s` | Time limit for a single tool execution. |
-| `-timeout` | `2m` | Time limit for one diagnosis. |
+| `-timeout` | `5m` | Time limit for one diagnosis. |
+| `-request-timeout` | `-timeout` | Time limit for one model request. |
 | `-fallback` | `true` | If the model fails, print the rule-based report instead. |
 | `-settle` | `5s` | Quiet time after a chain's last alert before it is explained. |
 | `-min-score` | `5` | Minimum chain score worth explaining. |
@@ -251,7 +248,7 @@ sudo ./bin/heimdall [flags]
 
 | Program | Hook | Emits |
 |---|---|---|
-| `handle_exec` | `tracepoint/sched/sched_process_exec` | `exec_event` (328 B): pid, ppid, uid, gid, cgroup, comm, parent comm, filename, chain root |
+| `handle_exec` | `tracepoint/sched/sched_process_exec` | `exec_event` (1872 B): pid, ppid, uid, gid, cgroup, comm, parent comm, filename, executable path, working directory, chain root |
 | `handle_sock_state` | `tracepoint/sock/inet_sock_set_state` | `connect_event` (72 B): only TCP transitions to `SYN_SENT`, IPv4 and IPv6 |
 | `handle_fork` | `tp_btf/sched_process_fork` | nothing; propagates the chain mark from parent to child process (not to threads) |
 | `handle_exit` | `tracepoint/sched/sched_process_exit` | nothing; removes the process from the chain map |
@@ -267,14 +264,14 @@ kernel and user-space layouts cannot drift apart.
 | `rate_spike` | A (program, uid) pair launches far more processes in a window than its EWMA baseline: count ≥ mean + `z`·σ | z-score |
 | `novel_exec` | A single exec turns on at least one novelty signal. All signals of the same exec are merged into one alert. | sum of signal weights |
 | `novel_connect` | An outgoing TCP connection turns on at least one signal. If its chain has an open `novel_exec`, it inherits that score. | signal weights + root's score |
-| `sensor_degraded` | A novelty set filled up and started evicting, also during learning. Detection keeps working (evicted entries alert again), but someone may be flooding the sensor to hide a payload. Once per set. | 9 |
+| `sensor_degraded` | A novelty set filled up and started evicting, also during learning (evicted entries alert again), or the rate baseline is full. Someone may be flooding the sensor to hide a payload. Once per structure. | 9 |
 
 ### Signals
 
 | Signal (printed label) | JSON name | Meaning | Weight |
 |---|---|---|---|
 | new binary | `new_binary` | Executable never seen after the learning period | 1 |
-| volatile path | `suspicious_path` | The new binary lives in `/tmp`, `/var/tmp`, `/dev/shm`, `/run/user`, an fd or a memfd | 2 |
+| volatile path | `suspicious_path` | The new binary lives in `/tmp`, `/var/tmp`, `/dev/shm`, `/run/user`, an fd or a memfd (checked on the absolute path and on the resolved executable), or is run relative to a directory too deep to resolve | 2 |
 | new lineage | `new_lineage` | Parent→child pair never seen (for example `nginx → sh`) | 1 |
 | new destination port | `new_dest_port` | The program connects to a port it never used | 1 |
 | after anomalous exec | `after_novel_exec` | The process, or the root of its chain, had a `novel_exec` within `-correlate`; consumed once per chain | 2 |
@@ -312,7 +309,7 @@ alerts but can never make a new binary, lineage or port look known. Evictions ar
 |---|---|
 | Ring buffer | 4 MiB (drops counted per CPU in the kernel) |
 | Event channel | `-queue` (4096) |
-| Rate baselines | 16,384 keys |
+| Rate baselines | 16,384 keys (idle ones are forgotten when full) |
 | Novelty sets (binaries, lineages, ports) | `-max-novel` (65,536) entries each, two-generation eviction |
 | Open chains for correlation | 4,096 |
 | Tainted processes (kernel) | 8,192, LRU eviction |
@@ -327,12 +324,14 @@ alerts but can never make a new binary, lineage or port look known. Evictions ar
 
 `heimdall-explain` groups alerts by chain (`root_pid`). Once a chain has been quiet for
 `-settle` and its highest score reaches `-min-score`, it is explained by the selected
-backend. `rate_spike` alerts belong to no chain and are not explained.
+backend. `rate_spike` alerts belong to no chain and are not explained; `sensor_degraded` is
+always reported. An alert arriving after its chain was reported produces a follow-up
+that includes the earlier ones. `-tools ""` gives a single request with no tools.
+(`-backend ollama` and `-ollama-url` are deprecated aliases for that.)
 
 | Backend | Where data goes | What you get |
 |---|---|---|
 | `offline` (default) | nowhere | A deterministic report: the sequence of events, severity, and concrete commands to verify. |
-| `ollama` | the local Ollama API | A natural-language diagnosis from a static prompt. |
 | `agent` | wherever `-base-url` points (local Ollama by default) | The model investigates with read-only tools before answering. |
 
 If a model fails or times out, the rule-based report is printed instead (`-fallback`).
@@ -406,7 +405,7 @@ Heimdall observes hostile activity, so it treats everything it observes as hosti
   "What to check" commands are single-quoted for the shell, so `$(...)`, backticks and
   `$VAR` in a file name stay literal. A value with control characters or invalid UTF-8
   gets no paste-ready command, only an escaped form to inspect by hand. Reports written
-  by a model (`ollama`, `agent`) start with a warning line: the model read
+  by a model (`agent`) start with a warning line: the model read
   attacker-controlled data, its commands cannot be escaped, and you must read each one
   in full before running it, especially as root.
 - **Terminal output is escaped.** File names and process names are chosen by the watched
@@ -445,8 +444,9 @@ Heimdall observes hostile activity, so it treats everything it observes as hosti
 
 ```bash
 make build          # regenerate eBPF bindings and build both binaries
-go vet ./...
-go test ./...       # no root needed; eBPF loading is exercised by running the sensor
+make vet
+make test           # no root needed; generates the eBPF bindings first
+go test -exec sudo -count=1 ./internal/probe   # loads the programs into the kernel
 ```
 
 The test suite covers the statistics (including boundaries and zero-allocation checks on
@@ -502,7 +502,7 @@ Verify a downloaded archive with `sha256sum -c SHA256SUMS --ignore-missing`.
   first milliseconds, before the mark exists, is not linked (the payload's own
   connections are still correlated by pid).
 - A chain is correlated once: after its first correlated connection, later ones only
-  carry their own signals.
+  carry their own signals (later execs are still reported as descendants).
 - Rule weights and thresholds are hand-tuned defaults, not learned.
 
 ## Roadmap

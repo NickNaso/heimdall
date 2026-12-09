@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package explain
 
 import (
@@ -156,6 +158,11 @@ func (t processInfoTool) Run(_ context.Context, ch Chain, raw json.RawMessage) (
 		return "", fmt.Errorf("pid %d does not belong to the chain", pid)
 	}
 
+	if t.startedAfterAlert(dir, ch, pid) {
+		// Another process now has this pid: nothing about it is disclosed.
+		return fmt.Sprintf("process %d is no longer running (its pid has been reused)", pid), nil
+	}
+
 	var b strings.Builder
 	fmt.Fprintf(&b, "pid=%d running=yes name=%s state=%s ppid=%s uid=%s\n",
 		pid, fields["Name"], fields["State"], fields["PPid"], firstField(fields["Uid"]))
@@ -173,6 +180,55 @@ func (t processInfoTool) Run(_ context.Context, ch Chain, raw json.RawMessage) (
 		fmt.Fprintf(&b, "children=%s\n", strings.TrimSpace(string(kids)))
 	}
 	return b.String(), nil
+}
+
+// userHZ is the unit of the start time in /proc/<pid>/stat (USER_HZ).
+const userHZ = 100
+
+// reuseSlack absorbs the one-second resolution of btime.
+const reuseSlack = 2 * time.Second
+
+// startedAfterAlert reports whether the process now holding pid started after
+// an alert about that pid, so it cannot be the one the alert describes. It is
+// false when the times cannot be read.
+func (t processInfoTool) startedAfterAlert(dir string, ch Chain, pid uint32) bool {
+	var seen time.Time
+	for _, a := range ch.Alerts {
+		if (a.Pid == pid || a.RootPid == pid) && !a.Time.IsZero() && (seen.IsZero() || a.Time.Before(seen)) {
+			seen = a.Time
+		}
+	}
+	if seen.IsZero() {
+		return false
+	}
+	stat, err := readLimited(filepath.Join(dir, "stat"), 4<<10)
+	if err != nil {
+		return false
+	}
+	// Fields after the command name, which may itself hold spaces and ")".
+	f := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+	if len(f) < 20 {
+		return false
+	}
+	ticks, err := strconv.ParseInt(f[19], 10, 64) // field 22: starttime
+	if err != nil {
+		return false
+	}
+	boot, err := readLimited(filepath.Join(t.procRoot, "stat"), 1<<20)
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(boot), "\n") {
+		if v, ok := strings.CutPrefix(line, "btime "); ok {
+			sec, err := strconv.ParseInt(v, 10, 64)
+			if err != nil {
+				return false
+			}
+			started := time.Unix(sec, 0).Add(time.Duration(ticks) * time.Second / userHZ)
+			return started.After(seen.Add(reuseSlack))
+		}
+	}
+	return false
 }
 
 func parseStatus(b []byte) map[string]string {
@@ -225,11 +281,27 @@ func chainPaths(ch Chain) map[string]bool {
 	for _, a := range ch.Alerts {
 		for _, p := range []string{a.Path, a.RootPath} {
 			if p != "" {
-				paths[filepath.Clean(p)] = true
+				paths[normalizePath(p)] = true
 			}
 		}
 	}
 	return paths
+}
+
+// normalizePath drops empty and "." components. Unlike filepath.Clean it keeps
+// "..", which after a symlink does not mean what it says lexically.
+func normalizePath(p string) string {
+	parts := strings.Split(p, "/")
+	kept := parts[:0]
+	for i, c := range parts {
+		if (c != "" && c != ".") || i == 0 {
+			kept = append(kept, c)
+		}
+	}
+	if len(kept) == 1 && kept[0] == "" && p != "" {
+		return "/"
+	}
+	return strings.Join(kept, "/")
 }
 
 func (t fileInfoTool) Run(ctx context.Context, ch Chain, raw json.RawMessage) (string, error) {
@@ -239,7 +311,7 @@ func (t fileInfoTool) Run(ctx context.Context, ch Chain, raw json.RawMessage) (s
 	if err := decodeArgs(raw, &args); err != nil {
 		return "", err
 	}
-	path := filepath.Clean(args.Path)
+	path := normalizePath(args.Path)
 	if !filepath.IsAbs(path) || !chainPaths(ch)[path] {
 		known := make([]string, 0)
 		for p := range chainPaths(ch) {

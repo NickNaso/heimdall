@@ -14,7 +14,7 @@ DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 VPKG    := github.com/NickNaso/heimdall/internal/version
 LDFLAGS := -s -w -X $(VPKG).Version=$(VERSION) -X $(VPKG).Commit=$(COMMIT) -X $(VPKG).Date=$(DATE)
 
-.PHONY: all vmlinux generate build test version dist run check-env clean
+.PHONY: all vmlinux generate build test vet version dist run check-env clean
 
 all: build
 
@@ -42,6 +42,9 @@ build: generate
 
 test: generate
 	go test ./...
+
+vet: generate
+	go vet ./...
 
 version:
 	@echo $(VERSION)
