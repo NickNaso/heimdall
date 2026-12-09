@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package alert
 
 import (
@@ -28,11 +30,8 @@ func TestSignalJSONEmptyAndUnknown(t *testing.T) {
 		t.Fatalf("no signals: want [], got %s err=%v", b, err)
 	}
 	var s Signal
-	if err := json.Unmarshal([]byte(`["bogus"]`), &s); err == nil {
-		t.Fatal("want an error for an unknown signal")
-	}
-	if err := json.Unmarshal([]byte(`"new_binary"`), &s); err == nil {
-		t.Fatal("want an error when signals is not a list")
+	if err := json.Unmarshal([]byte(`["new_binary","from_the_future"]`), &s); err != nil || s != SignalNewBinary {
+		t.Fatalf("an unknown signal must be skipped, got %v, %v", s, err)
 	}
 }
 

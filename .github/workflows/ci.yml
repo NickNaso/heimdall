@@ -1,0 +1,40 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  BPFTOOL_VERSION: v7.8.1
+  BPFTOOL_SHA256: 112026bbdf48d0d00ccfc4926e59878d47943f97c197f959f110abe29c898ddc
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Install eBPF toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang llvm libbpf-dev
+          curl -fsSLo bpftool.tar.gz \
+            "https://github.com/libbpf/bpftool/releases/download/${BPFTOOL_VERSION}/bpftool-${BPFTOOL_VERSION}-amd64.tar.gz"
+          echo "${BPFTOOL_SHA256}  bpftool.tar.gz" | sha256sum -c -
+          tar -xzf bpftool.tar.gz bpftool
+          sudo install -m 0755 bpftool /usr/local/bin/bpftool
+          rm bpftool bpftool.tar.gz
+
+      - name: Vet
+        run: make vet BPFTOOL=/usr/local/bin/bpftool
+
+      - name: Test
+        run: go test -race ./...

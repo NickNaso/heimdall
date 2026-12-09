@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package textsafe makes observed strings safe to print on a terminal.
 //
 // Heimdall prints data chosen by the processes it watches: file names (any

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //go:build linux
 
 package pipeline
@@ -72,14 +74,24 @@ type rateKey struct {
 	Uid  uint32
 }
 
+// The executable identities keep a process from passing for another by
+// taking its comm (prctl, or a file with the same name).
 type lineageKey struct {
-	Parent [16]int8
-	Child  [16]int8
+	Parent    [16]int8
+	Child     [16]int8
+	ParentExe fileID
+	ChildExe  fileID
 }
 
 type destKey struct {
 	Comm [16]int8
+	Exe  fileID
 	Port uint16
+}
+
+type fileID struct {
+	Ino uint64
+	Dev uint32
 }
 
 // recentExec remembers a novel_exec to correlate it with later events.
@@ -88,6 +100,10 @@ type recentExec struct {
 	score   float64
 	signals Signal
 	path    string
+	startNs uint64 // start of the root process: a reused pid has another
+	// connected: a connection was already correlated with this exec. The entry
+	// stays, so that later descendants are still recognized.
+	connected bool
 }
 
 // Analyzer aggregates events over tumbling windows and scores them.
@@ -106,7 +122,8 @@ type Analyzer struct {
 
 	// degraded marks the novelty sets that already raised sensor_degraded:
 	// one alert per set is enough, Evicted keeps counting in the stats.
-	degraded [numNoveltySets]bool
+	degraded      [numNoveltySets]bool
+	ratesDegraded bool
 
 	recent         map[uint32]recentExec // root pid (tgid) → recent novel_exec
 	recentOverflow uint64
@@ -186,7 +203,11 @@ func (a *Analyzer) ObserveExec(ev *probe.ExecEvent, now time.Time, emit func(Ale
 	a.windowEvents++
 
 	newBinary := a.binaries.Observe(a.binaryKey(ev))
-	newLineage := a.lineages.Observe(lineageKey{Parent: ev.Pcomm, Child: ev.Comm})
+	newLineage := a.lineages.Observe(lineageKey{
+		Parent: ev.Pcomm, Child: ev.Comm,
+		ParentExe: fileID{ev.PexeId.Ino, ev.PexeId.Dev},
+		ChildExe:  fileID{ev.ExeId.Ino, ev.ExeId.Dev},
+	})
 	a.checkNovelty(setBinaries, a.binaries.Evicted(), now, emit)
 	a.checkNovelty(setLineages, a.lineages.Evicted(), now, emit)
 	if a.Learning(now) {
@@ -227,8 +248,9 @@ func (a *Analyzer) ObserveExec(ev *probe.ExecEvent, now time.Time, emit func(Ale
 		// New root: remember it for correlation and mark it in the kernel,
 		// which follows its children from here on. A descendant instead stays
 		// tied to the original root.
-		a.remember(ev.Pid, recentExec{at: now, score: score, signals: sig, path: path})
-		if a.tainter != nil {
+		// Only a remembered root is marked: the kernel mark of a root user
+		// space forgot could never be correlated.
+		if a.remember(ev.Pid, recentExec{at: now, score: score, signals: sig, path: path, startNs: ev.StartNs}) && a.tainter != nil {
 			if err := a.tainter.Taint(ev.Pid); err != nil {
 				a.taintErrors++
 			}
@@ -275,12 +297,24 @@ func (a *Analyzer) checkNovelty(set int, evicted uint64, now time.Time, emit fun
 			noveltySetNames[set], a.cfg.MaxNovel, noveltySetNames[set])})
 }
 
-func (a *Analyzer) remember(pid uint32, r recentExec) {
-	if _, ok := a.recent[pid]; !ok && len(a.recent) >= a.cfg.MaxRecent {
+// remember records the novel_exec of a root and reports whether there was room.
+// A root that execs again while still open keeps its higher score and the path
+// that earned it.
+func (a *Analyzer) remember(pid uint32, r recentExec) bool {
+	old, ok := a.recent[pid]
+	switch {
+	case !ok && len(a.recent) >= a.cfg.MaxRecent:
 		a.recentOverflow++
-		return
+		return false
+	case ok && old.startNs == r.startNs && r.at.Sub(old.at) <= a.cfg.Correlate:
+		if old.score >= r.score {
+			r.score, r.path = old.score, old.path
+		}
+		r.signals |= old.signals
+		r.connected = old.connected
 	}
 	a.recent[pid] = r
+	return true
 }
 
 // ObserveConnect scores an outgoing TCP connection: a port never used by
@@ -288,7 +322,7 @@ func (a *Analyzer) remember(pid uint32, r recentExec) {
 // novel_exec. In that case the alert inherits the exec's score.
 func (a *Analyzer) ObserveConnect(ev *probe.ConnectEvent, now time.Time, emit func(Alert)) {
 	a.windowEvents++
-	newDest := a.dests.Observe(destKey{Comm: ev.Comm, Port: ev.Dport})
+	newDest := a.dests.Observe(destKey{Comm: ev.Comm, Exe: fileID{ev.ExeId.Ino, ev.ExeId.Dev}, Port: ev.Dport})
 	a.checkNovelty(setDests, a.dests.Evicted(), now, emit)
 	if a.Learning(now) {
 		return
@@ -304,12 +338,19 @@ func (a *Analyzer) ObserveConnect(ev *probe.ConnectEvent, now time.Time, emit fu
 	if ev.RootPid != 0 {
 		key = ev.RootPid
 	}
-	rec, correlated := a.recentRoot(key, now)
+	rec, open := a.recentRoot(key, now)
+	// The pid of an exited root may belong to another process by now.
+	if open && key == ev.Pid && rec.startNs != ev.StartNs {
+		open = false
+	}
+	// One correlation per chain: later connections from the same root do not
+	// repeat the alert.
+	correlated := open && !rec.connected
 	if correlated {
 		sig |= SignalAfterNovelExec
-		// One correlation per chain: later connections from the same root do
-		// not repeat the alert.
-		delete(a.recent, key)
+		marked := rec
+		marked.connected = true
+		a.recent[key] = marked
 	}
 	if sig == 0 {
 		return
@@ -329,7 +370,7 @@ func (a *Analyzer) ObserveConnect(ev *probe.ConnectEvent, now time.Time, emit fu
 		Time: now, Kind: AlertNovelConnect, Score: score, Signals: sig,
 		Pid: ev.Pid, Uid: ev.Uid, Comm: CString(ev.Comm[:]), Dest: DestString(ev),
 	}
-	if correlated {
+	if open {
 		al.RootPid, al.RootPath = key, rec.path
 	}
 	al.Message = fmt.Sprintf("%s → %s [%s]%s (pid=%d uid=%d)",
@@ -370,6 +411,12 @@ func (a *Analyzer) CloseWindow(now time.Time, emit func(Alert)) WindowStats {
 		emit(Alert{Time: now, Kind: AlertRateSpike, Score: d.Z, Uid: d.Key.Uid, Comm: comm,
 			Message: fmt.Sprintf("%s (uid=%d): %.0f execs in the window, expected %.1f±%.1f (z=%.1f)",
 				comm, d.Key.Uid, d.Value, d.Mean, d.Std, d.Z)})
+	}
+	// A full baseline is as blinding as a flooded novelty set: say so once.
+	if a.rates.Overflow() > 0 && !a.ratesDegraded {
+		a.ratesDegraded = true
+		emit(Alert{Time: now, Kind: AlertSensorDegraded, Score: sensorDegradedScore,
+			Message: fmt.Sprintf("rate baseline is full (%d keys): new programs get no rate_spike detection until idle ones are forgotten", a.rates.Keys())})
 	}
 	for pid, r := range a.recent {
 		if now.Sub(r.at) > a.cfg.Correlate {

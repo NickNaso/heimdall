@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //go:build linux
 
 // Package pipeline reads events from the ring buffer and forwards them to the next stages.
@@ -91,6 +93,10 @@ func decode(raw []byte, ev *Event) bool {
 			return false
 		}
 		ev.Exec = *(*probe.ExecEvent)(unsafe.Pointer(&raw[0]))
+		// The kernel helper stops at the NUL and ring buffer memory is not
+		// zeroed: clear the tails, so that whole arrays work as map keys.
+		clearAfterNul(ev.Exec.Pcomm[:])
+		clearAfterNul(ev.Exec.Filename[:])
 	case probe.EventConnect:
 		if len(raw) < connectEventSize {
 			return false
@@ -100,4 +106,11 @@ func decode(raw []byte, ev *Event) bool {
 		return false
 	}
 	return true
+}
+
+// clearAfterNul zeroes everything past the first NUL of a kernel char[].
+func clearAfterNul(b []int8) {
+	if n := len(cBytes(b)); n < len(b) {
+		clear(b[n:])
+	}
 }

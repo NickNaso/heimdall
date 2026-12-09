@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //go:build linux
 
 package pipeline
@@ -98,7 +100,7 @@ func TestAnalyzerSpellingsOfOnePathAreOneBinary(t *testing.T) {
 func TestAnalyzerRelativeNameDependsOnDirectory(t *testing.T) {
 	deep := func(dir string) *probe.ExecEvent {
 		ev := mkRelative(dir, "./x", "/usr/bin/x")
-		ev.CwdLen = pathTruncated
+		ev.CwdLen |= pathTruncated
 		return ev
 	}
 	for name, evs := range map[string][2]*probe.ExecEvent{

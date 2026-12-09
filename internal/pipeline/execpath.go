@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //go:build linux
 
 package pipeline
@@ -5,6 +7,7 @@ package pipeline
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"path"
 	"strings"
 	"unsafe"
@@ -12,10 +15,11 @@ import (
 	"github.com/NickNaso/heimdall/internal/probe"
 )
 
-// Special values of ExecEvent.ExeLen and CwdLen (see bpf/heimdall.h).
+// Flags in ExecEvent.ExeLen and CwdLen (see bpf/heimdall.h).
 const (
-	pathTruncated = ^uint32(0)
 	pathDetached  = uint32(1) << 31
+	pathTruncated = uint32(1) << 30
+	pathFlags     = pathDetached | pathTruncated
 )
 
 // binaryKey identifies a binary in the novelty set. It is a digest so that a
@@ -32,6 +36,13 @@ type execPath struct {
 // so that "./x" from /tmp and "//tmp/x" are the same binary.
 func (a *Analyzer) binaryKey(ev *probe.ExecEvent) binaryKey {
 	a.pathBuf = appendExecPath(a.pathBuf[:0], ev)
+	// A filename that fills the buffer was cut short: only the file identity
+	// tells apart two binaries sharing that prefix.
+	if len(cBytes(ev.Filename[:])) == len(ev.Filename)-1 {
+		a.pathBuf = append(a.pathBuf, 0)
+		a.pathBuf = binary.LittleEndian.AppendUint64(a.pathBuf, ev.ExeId.Ino)
+		a.pathBuf = binary.LittleEndian.AppendUint32(a.pathBuf, ev.ExeId.Dev)
+	}
 	return sha256.Sum256(a.pathBuf)
 }
 
@@ -45,7 +56,10 @@ func (a *Analyzer) resolveExec(ev *probe.ExecEvent) execPath {
 		// The working directory is unknown: report the filename alone. A
 		// directory too deep to resolve is suspicious by itself, otherwise
 		// nesting would be a way to hide /tmp.
-		return execPath{path: invoked[:i], suspicious: ev.CwdLen == pathTruncated}
+		if exe, ok := kernelPath(ev.Exe[:], ev.ExeLen); ok && suspiciousPath(exe) {
+			return execPath{path: exe, suspicious: true}
+		}
+		return execPath{path: invoked[:i], suspicious: ev.CwdLen&pathTruncated != 0}
 	}
 	if invoked != "" && suspiciousPath(path.Clean(invoked)) {
 		return execPath{path: invoked, suspicious: true}
@@ -66,16 +80,12 @@ func appendExecPath(dst []byte, ev *probe.ExecEvent) []byte {
 		return appendNormalized(dst, name)
 	}
 	n := ev.CwdLen
-	if n == pathTruncated || n&pathDetached != 0 {
+	cwd := ev.Cwd[:min(int(n&^pathFlags), len(ev.Cwd))]
+	if n&pathFlags != 0 {
 		dst = append(appendNormalized(dst, name), 0)
-		if n != pathTruncated {
-			n &^= pathDetached
-		} else {
-			n = uint32(len(ev.Cwd))
-		}
-		return append(dst, asBytes(ev.Cwd[:min(int(n), len(ev.Cwd))])...)
+		return append(dst, asBytes(cwd)...)
 	}
-	dst = appendKernelNames(dst, ev.Cwd[:min(int(n), len(ev.Cwd))])
+	dst = appendKernelNames(dst, cwd)
 	dst = append(dst, '/')
 	return appendNormalized(dst, name)
 }
@@ -103,7 +113,7 @@ func appendNormalized(dst, p []byte) []byte {
 // kernelPath joins the names recorded by the kernel. ok is false when the
 // path is not known.
 func kernelPath(buf []int8, n uint32) (p string, ok bool) {
-	if n == pathTruncated {
+	if n&pathTruncated != 0 {
 		return "", false
 	}
 	detached := n&pathDetached != 0

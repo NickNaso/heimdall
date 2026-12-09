@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package ai
 
 import (
@@ -259,5 +261,22 @@ func TestBaselineObserveZeroAlloc(t *testing.T) {
 	b.Observe(counts, out)
 	if allocs := testing.AllocsPerRun(100, func() { out = b.Observe(counts, out[:0]) }); allocs != 0 {
 		t.Fatalf("steady-state Observe allocates %v times", allocs)
+	}
+}
+
+func TestBaselineForgetsIdleKeysWhenFull(t *testing.T) {
+	cfg := DefaultBaselineConfig()
+	cfg.MaxKeys = 2
+	b, err := NewBaseline[int](cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Observe(map[int]uint64{1: 1, 2: 1}, nil)
+	for range 200 {
+		b.Observe(nil, nil)
+	}
+	b.Observe(map[int]uint64{3: 1}, nil)
+	if b.Keys() != 1 || b.Overflow() != 0 {
+		t.Fatalf("keys=%d overflow=%d, want 1 and 0", b.Keys(), b.Overflow())
 	}
 }

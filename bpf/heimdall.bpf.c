@@ -64,6 +64,19 @@ static __always_inline __u32 root_of(__u32 tgid)
 	return root ? *root : 0;
 }
 
+static __always_inline void read_file_id(struct file_id *id, struct task_struct *task)
+{
+	struct inode *inode = BPF_CORE_READ(task, mm, exe_file, f_inode);
+
+	id->ino = 0;
+	id->dev = 0;
+	id->_pad = 0;
+	if (!inode)
+		return;
+	id->ino = BPF_CORE_READ(inode, i_ino);
+	id->dev = BPF_CORE_READ(inode, i_sb, s_dev);
+}
+
 /*
  * Records the path of dentry/vfsmnt into buf (see PATH_BUF_LEN), crossing
  * mount points like d_path(). bpf_d_path() is not allowed in tracepoints, and
@@ -113,7 +126,8 @@ static __always_inline void read_path(char *buf, volatile __u32 *len,
 			return;
 		dentry = parent;
 	}
-	*len = PATH_TRUNCATED;
+	/* Keep the length: the bytes after it are stale ring buffer memory. */
+	*len |= PATH_TRUNCATED;
 }
 
 /*
@@ -147,9 +161,15 @@ int handle_exit(void *ctx)
 {
 	__u64 pid_tgid = bpf_get_current_pid_tgid();
 	__u32 tgid = pid_tgid >> 32;
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
 
-	/* Only the main thread exiting ends the process. */
-	if ((__u32)pid_tgid != tgid)
+	/*
+	 * The process ends with its last thread, not with its main thread: the
+	 * main thread may exit first, and an exec from another thread kills it
+	 * while the process lives on. do_exit() decrements live before this
+	 * tracepoint.
+	 */
+	if (BPF_CORE_READ(task, signal, live.counter) != 0)
 		return 0;
 	/* -ENOENT is the normal case (process never tainted): nothing to count. */
 	bpf_map_delete_elem(&tainted, &tgid);
@@ -182,6 +202,9 @@ int handle_exec(struct trace_event_raw_sched_process_exec *ctx)
 	e->ppid      = BPF_CORE_READ(task, real_parent, tgid);
 	e->uid       = (__u32)uid_gid;
 	e->gid       = uid_gid >> 32;
+	e->start_ns  = BPF_CORE_READ(task, group_leader, start_boottime);
+	read_file_id(&e->exe_id, task);
+	read_file_id(&e->pexe_id, BPF_CORE_READ(task, real_parent));
 	bpf_get_current_comm(&e->comm, sizeof(e->comm));
 	/* Ring buffer memory is not zeroed: on error leave an empty string. */
 	if (BPF_CORE_READ_STR_INTO(&e->pcomm, task, real_parent, comm) < 0)
@@ -217,6 +240,7 @@ SEC("tracepoint/sock/inet_sock_set_state")
 int handle_sock_state(struct trace_event_raw_inet_sock_set_state *ctx)
 {
 	struct connect_event *e;
+	struct task_struct *task;
 	__u64 pid_tgid, uid_gid;
 
 	if (ctx->protocol != IPPROTO_TCP || ctx->newstate != TCP_SYN_SENT)
@@ -232,7 +256,10 @@ int handle_sock_state(struct trace_event_raw_inet_sock_set_state *ctx)
 
 	pid_tgid = bpf_get_current_pid_tgid();
 	uid_gid  = bpf_get_current_uid_gid();
+	task     = (struct task_struct *)bpf_get_current_task();
 
+	e->start_ns  = BPF_CORE_READ(task, group_leader, start_boottime);
+	read_file_id(&e->exe_id, task);
 	e->kind      = EVENT_CONNECT;
 	e->pid       = pid_tgid >> 32;
 	e->uid       = (__u32)uid_gid;
