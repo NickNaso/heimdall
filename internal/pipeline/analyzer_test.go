@@ -5,6 +5,7 @@ package pipeline
 import (
 	"errors"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -26,6 +27,9 @@ func mkEvent(parent, comm, path string, uid uint32) *probe.ExecEvent {
 	fill(ev.Pcomm[:], parent)
 	fill(ev.Comm[:], comm)
 	fill(ev.Filename[:], path)
+	if strings.HasPrefix(path, "/") {
+		setExe(&ev, path)
+	}
 	ev.Uid, ev.Pid, ev.Ppid = uid, 100, 1
 	return &ev
 }

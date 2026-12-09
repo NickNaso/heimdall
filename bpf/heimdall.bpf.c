@@ -65,6 +65,58 @@ static __always_inline __u32 root_of(__u32 tgid)
 }
 
 /*
+ * Records the path of dentry/vfsmnt into buf (see PATH_BUF_LEN), crossing
+ * mount points like d_path(). bpf_d_path() is not allowed in tracepoints, and
+ * the hooks where it is would require BPF LSM to be enabled on the host.
+ * The walk is not atomic with respect to concurrent renames.
+ *
+ * The offset into buf lives in *len, in ring buffer memory, and is read back on
+ * every iteration. The verifier does not track the contents of that memory, so
+ * iterations converge to the same state; with the offset in a register it
+ * follows every possible value and rejects the program as too large.
+ */
+static __always_inline void read_path(char *buf, volatile __u32 *len,
+				      struct dentry *dentry, struct vfsmount *vfsmnt)
+{
+	struct mount *mnt = container_of(vfsmnt, struct mount, mnt);
+
+	*len = 0;
+
+	for (int i = 0; i < PATH_MAX_DEPTH; i++) {
+		struct dentry *parent = BPF_CORE_READ(dentry, d_parent);
+		struct dentry *mnt_root = BPF_CORE_READ(mnt, mnt.mnt_root);
+		__u32 detached = 0;
+		__u32 off;
+		long n;
+
+		if (dentry == mnt_root) {
+			struct mount *up = BPF_CORE_READ(mnt, mnt_parent);
+
+			if (up == mnt)
+				return;
+			/* Continue from the directory this mount is mounted on. */
+			dentry = BPF_CORE_READ(mnt, mnt_mountpoint);
+			mnt = up;
+			continue;
+		}
+		if (dentry == parent)
+			detached = PATH_DETACHED;
+		off = *len;
+		if (off >= PATH_BUF_LEN)
+			break;
+		n = bpf_probe_read_kernel_str(buf + (off & (PATH_BUF_LEN - 1)), NAME_BUF_LEN,
+					      BPF_CORE_READ(dentry, d_name.name));
+		if (n < 0)
+			break;
+		*len = (off + n) | detached;
+		if (detached)
+			return;
+		dentry = parent;
+	}
+	*len = PATH_TRUNCATED;
+}
+
+/*
  * tp_btf receives BTF-typed task_structs, so child->tgid/pid can be read
  * directly without probe_read. It tells a new process (pid == tgid) apart
  * from a new thread, which must not be propagated.
@@ -139,6 +191,17 @@ int handle_exec(struct trace_event_raw_sched_process_exec *ctx)
 	off = ctx->__data_loc_filename & 0xFFFF;
 	if (bpf_probe_read_kernel_str(&e->filename, sizeof(e->filename), (void *)ctx + off) < 0)
 		e->filename[0] = '\0';
+
+	/*
+	 * Only the bytes counted by exe_len and cwd_len are meaningful: the rest
+	 * of the buffers is stale ring buffer memory that user space ignores.
+	 */
+	read_path(e->exe, &e->exe_len, BPF_CORE_READ(task, mm, exe_file, f_path.dentry),
+		  BPF_CORE_READ(task, mm, exe_file, f_path.mnt));
+	e->cwd_len = 0;
+	if (e->filename[0] != '/')
+		read_path(e->cwd, &e->cwd_len, BPF_CORE_READ(task, fs, pwd.dentry),
+			  BPF_CORE_READ(task, fs, pwd.mnt));
 
 	bpf_ringbuf_submit(e, 0);
 	return 0;
