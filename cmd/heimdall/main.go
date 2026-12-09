@@ -69,6 +69,11 @@ func parseFlags() (config, error) {
 }
 
 func main() {
+	// By default the Go runtime kills the process on a write to a closed pipe
+	// on stdout or stderr. Ignored, the write returns EPIPE instead and the
+	// normal shutdown path runs, final counters included.
+	signal.Ignore(syscall.SIGPIPE)
+
 	cfg, err := parseFlags()
 	if err == nil && cfg.version {
 		fmt.Println("heimdall", version.String())
