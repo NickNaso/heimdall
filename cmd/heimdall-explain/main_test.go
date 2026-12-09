@@ -1,0 +1,60 @@
+//go:build unix
+
+package main
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+const runMainEnv = "HEIMDALL_EXPLAIN_RUN_MAIN"
+
+// TestMain lets the tests run the real main in a child process: the test
+// binary re-executes itself with runMainEnv set.
+func TestMain(m *testing.M) {
+	if os.Getenv(runMainEnv) != "" {
+		os.Args = os.Args[:1]
+		main()
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+func TestClosedStdoutShutsDownCleanly(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	// No reader left: the first write to stdout hits a broken pipe.
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var stderr bytes.Buffer
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = append(os.Environ(), runMainEnv+"=1")
+	cmd.Stdin = strings.NewReader(`{"kind":"novel_exec","score":5,"pid":42,"message":"payload"}` + "\n")
+	cmd.Stdout = w // an *os.File is handed to the child as fd 1 directly
+	cmd.Stderr = &stderr
+
+	err = cmd.Run()
+	if cmd.ProcessState == nil {
+		t.Fatalf("start: %v", err)
+	}
+	if ws := cmd.ProcessState.Sys().(syscall.WaitStatus); ws.Signaled() {
+		t.Fatalf("killed by signal %v, want a clean shutdown", ws.Signal())
+	}
+	if code := cmd.ProcessState.ExitCode(); code != 1 {
+		t.Errorf("exit code = %d, want 1", code)
+	}
+	for _, want := range []string{"cold path finished", "writing stdout", "broken pipe"} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Errorf("stderr does not contain %q:\n%s", want, stderr.String())
+		}
+	}
+}

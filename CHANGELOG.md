@@ -9,6 +9,12 @@ and defaults.
 
 ## [Unreleased]
 
+### Fixed
+
+- `heimdall` and `heimdall-explain` are no longer killed by SIGPIPE when stdout
+  closes. They shut down and log their final counters.
+  ([#2](https://github.com/NickNaso/heimdall/issues/2))
+
 ## [0.0.1] - 2026-12-08
 
 First tagged release.
