@@ -6,8 +6,10 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -58,5 +60,35 @@ func TestClosedStdoutShutsDownCleanly(t *testing.T) {
 		if !strings.Contains(stderr.String(), want) {
 			t.Errorf("stderr does not contain %q:\n%s", want, stderr.String())
 		}
+	}
+}
+
+func TestSavedFileIsExplainedInFull(t *testing.T) {
+	var in strings.Builder
+	for pid := 1; pid <= 200; pid++ {
+		fmt.Fprintf(&in, `{"kind":"novel_exec","score":6,"pid":%d,"message":"x"}`+"\n", pid)
+	}
+	in.WriteString(`{"kind":"sensor_degraded","score":9,"message":"set full"}` + "\n")
+	path := filepath.Join(t.TempDir(), "alerts.jsonl")
+	if err := os.WriteFile(path, []byte(in.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = append(os.Environ(), runMainEnv+"=1")
+	cmd.Stdin = f
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(out), "=== Chain pid "); n != 200 {
+		t.Errorf("%d chains explained, want 200", n)
+	}
+	if !strings.Contains(string(out), "=== Sensor degraded") {
+		t.Error("sensor_degraded was not reported")
 	}
 }

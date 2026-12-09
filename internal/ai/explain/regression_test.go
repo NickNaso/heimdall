@@ -62,3 +62,14 @@ func TestAgentPromptNamesOnlyEnabledTools(t *testing.T) {
 		}
 	}
 }
+
+func TestCollectorMinorLateAlertIsNotReportedAgain(t *testing.T) {
+	c := NewCollector(DefaultCollectorConfig())
+	now := time.Unix(0, 0)
+	c.Add(alert.Alert{Pid: 7, Score: 7}, now)
+	c.Ready(now.Add(10 * time.Second))
+	c.Add(alert.Alert{Pid: 7, Score: 1}, now.Add(30*time.Second))
+	if got := c.Drain(); len(got) != 0 {
+		t.Fatalf("got %+v", got)
+	}
+}

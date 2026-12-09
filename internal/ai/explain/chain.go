@@ -21,6 +21,8 @@ type Chain struct {
 	First    time.Time
 	Last     time.Time // when the last alert was received (collector's clock)
 	FollowUp bool      // reopened: the earlier alerts are included as context
+
+	newScore float64 // highest score since the chain was (re)opened
 }
 
 // CollectorConfig tunes when a chain is "closed" and worth a diagnosis.
@@ -84,12 +86,14 @@ func (c *Collector) Add(a alert.Alert, now time.Time) {
 		ch = &Chain{ID: id, First: now}
 		if old, ok := c.closed[id]; ok && now.Sub(old.Last) <= c.cfg.Remember {
 			*ch = old
+			ch.newScore = 0
 			ch.FollowUp = old.MaxScore >= c.cfg.MinScore // it was reported
 			delete(c.closed, id)
 		}
 		c.chains[id] = ch
 	}
 	ch.Last = now
+	ch.newScore = max(ch.newScore, a.Score)
 	if a.Score > ch.MaxScore {
 		ch.MaxScore = a.Score
 	}
@@ -138,7 +142,9 @@ func (c *Collector) take(closed func(*Chain) bool) []Chain {
 		if c.cfg.Remember > 0 && len(c.closed) < c.cfg.MaxChains {
 			c.closed[id] = *ch
 		}
-		if ch.MaxScore >= c.cfg.MinScore {
+		// Earlier alerts are context only: a follow-up needs a new alert that
+		// is worth explaining by itself.
+		if ch.newScore >= c.cfg.MinScore {
 			out = append(out, *ch)
 		}
 	}

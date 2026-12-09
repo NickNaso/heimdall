@@ -326,7 +326,8 @@ func report(ctx context.Context, cfg config, exp, offline explain.Explainer, ch 
 	}
 	if err != nil {
 		cnt.modelErrors.Add(1)
-		if errors.Is(rctx.Err(), context.DeadlineExceeded) || os.IsTimeout(err) {
+		var te interface{ Timeout() bool }
+		if errors.Is(rctx.Err(), context.DeadlineExceeded) || (errors.As(err, &te) && te.Timeout()) {
 			slog.Warn("model diagnosis timed out: raise -timeout or -request-timeout", "chain", ch.ID, "timeout", cfg.timeout, "request_timeout", cfg.request)
 		}
 		slog.Warn("model diagnosis failed", "chain", ch.ID, "backend", exp.Name(), "err", err)

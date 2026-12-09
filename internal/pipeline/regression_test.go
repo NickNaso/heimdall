@@ -101,3 +101,19 @@ func TestCommCannotImpersonateAnotherExecutable(t *testing.T) {
 		t.Fatalf("got %+v", c.alerts)
 	}
 }
+
+// A replaced executable (an upgrade) is a new lineage: the price of not
+// trusting comm.
+func TestReplacedParentExecutableIsANewLineage(t *testing.T) {
+	t0 := time.Unix(0, 0)
+	a := newTestAnalyzer(t, time.Minute, t0)
+	var c collector
+	ev := mkEvent("bash", "ls", "/usr/bin/ls", 0)
+	ev.PexeId.Ino = 1
+	a.ObserveExec(ev, t0, c.emit)
+	ev.PexeId.Ino = 2
+	a.ObserveExec(ev, t0.Add(2*time.Minute), c.emit)
+	if al := onlyNovel(t, &c); al.Signals != SignalNewLineage {
+		t.Fatalf("got %+v", al)
+	}
+}
