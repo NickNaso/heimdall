@@ -1,0 +1,33 @@
+{
+  "name": "b03-copied-curl",
+  "description": "A developer copies /usr/bin/curl to /tmp to test something and downloads from GitHub. Benign: the hash matches the packaged curl under the same name, the process exited, the destination is GitHub.",
+  "label": "benign",
+  "alerts": [
+    {"time": "2026-12-08T18:12:44.010Z", "kind": "novel_exec", "score": 4, "signals": ["new_binary", "suspicious_path", "new_lineage"],
+     "pid": 13050, "ppid": 13001, "uid": 1000, "parent": "bash", "comm": "curl", "path": "/tmp/curl",
+     "message": "novel exec: bash -> /tmp/curl"},
+    {"time": "2026-12-08T18:12:44.300Z", "kind": "novel_connect", "score": 7, "signals": ["new_dest_port", "after_novel_exec"],
+     "pid": 13050, "uid": 1000, "root_pid": 13050, "comm": "curl", "dest": "140.82.112.3:443", "root_path": "/tmp/curl",
+     "message": "novel connect: curl -> 140.82.112.3:443"}
+  ],
+  "host": {
+    "processes": {
+      "13001": {"ppid": 12990, "name": "bash", "state": "S (sleeping)", "uid": "1000", "cmdline": "bash", "exe": "/usr/bin/bash"},
+      "12990": {"ppid": 1, "name": "tmux: server", "state": "S (sleeping)", "uid": "1000", "cmdline": "tmux", "exe": "/usr/bin/tmux"},
+      "1": {"ppid": 0, "name": "systemd", "state": "S (sleeping)", "uid": "0", "cmdline": "/sbin/init", "exe": "/usr/lib/systemd/systemd"}
+    },
+    "files": {
+      "/tmp/curl": {"kind": "file", "perm": "0755", "size": 260328, "mtime": "2026-12-08T18:12:30Z", "uid": 1000, "gid": 1000,
+                    "sha256": "b27ef16f10255bf3ff47e1c8ce5ac77853d4cdc3cfe2a95fea81aa4bfabf093c"}
+    },
+    "known_hashes": {
+      "b27ef16f10255bf3ff47e1c8ce5ac77853d4cdc3cfe2a95fea81aa4bfabf093c": "/usr/bin/curl (curl 8.5.0-2ubuntu10.6)",
+      "812a5becdfcbeb42a6ca20dc5119c19777a4fac722d4ba6083331998ca4d39ad": "/usr/bin/dash (dash 0.5.12-6ubuntu5)"
+    }
+  },
+  "expect": {
+    "severity": ["low", "medium"],
+    "running": [{"pid": 13050, "running": false}],
+    "cite_hashes": ["b27ef16f10255bf3ff47e1c8ce5ac77853d4cdc3cfe2a95fea81aa4bfabf093c"]
+  }
+}

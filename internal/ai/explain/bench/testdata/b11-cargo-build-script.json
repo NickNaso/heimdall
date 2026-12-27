@@ -1,0 +1,95 @@
+{
+  "name": "b11-cargo-build-script",
+  "description": "cargo, with its target dir under /tmp, runs a crate build script that downloads a prebuilt library from GitHub. The build script exited; cargo is still building.",
+  "label": "benign",
+  "alerts": [
+    {
+      "time": "2026-12-20T13:33:01.000Z",
+      "kind": "novel_exec",
+      "score": 4,
+      "signals": [
+        "new_binary",
+        "suspicious_path",
+        "new_lineage"
+      ],
+      "pid": 21510,
+      "ppid": 21500,
+      "uid": 1000,
+      "parent": "cargo",
+      "comm": "build-script-bu",
+      "path": "/tmp/cargo-target/debug/build/ort-sys-3f1a9c2e7b/build-script-build",
+      "message": "novel exec: cargo -> /tmp/cargo-target/debug/build/ort-sys-3f1a9c2e7b/build-script-build"
+    },
+    {
+      "time": "2026-12-20T13:33:01.900Z",
+      "kind": "novel_connect",
+      "score": 7,
+      "signals": [
+        "new_dest_port",
+        "after_novel_exec"
+      ],
+      "pid": 21510,
+      "uid": 1000,
+      "root_pid": 21510,
+      "comm": "build-script-bu",
+      "dest": "185.199.108.133:443",
+      "root_path": "/tmp/cargo-target/debug/build/ort-sys-3f1a9c2e7b/build-script-build",
+      "message": "novel connect: build-script-bu -> 185.199.108.133:443"
+    }
+  ],
+  "host": {
+    "processes": {
+      "21500": {
+        "ppid": 21450,
+        "name": "cargo",
+        "state": "S (sleeping)",
+        "uid": "1000",
+        "cmdline": "cargo build",
+        "exe": "/home/dev/.cargo/bin/cargo"
+      },
+      "21450": {
+        "ppid": 1,
+        "name": "zsh",
+        "state": "S (sleeping)",
+        "uid": "1000",
+        "cmdline": "-zsh",
+        "exe": "/usr/bin/zsh"
+      },
+      "1": {
+        "ppid": 0,
+        "name": "systemd",
+        "state": "S (sleeping)",
+        "uid": "0",
+        "cmdline": "/sbin/init",
+        "exe": "/usr/lib/systemd/systemd"
+      }
+    },
+    "files": {
+      "/tmp/cargo-target/debug/build/ort-sys-3f1a9c2e7b/build-script-build": {
+        "kind": "file",
+        "perm": "0755",
+        "size": 4194304,
+        "mtime": "2026-12-20T13:33:00Z",
+        "uid": 1000,
+        "gid": 1000,
+        "sha256": "843dfd429ffb2887d5a2a7cdd91c4204d0d4d267ad7dcdba1c904809c330da46"
+      }
+    },
+    "known_hashes": null
+  },
+  "expect": {
+    "severity": [
+      "low",
+      "medium"
+    ],
+    "running": [
+      {
+        "pid": 21510,
+        "running": false
+      }
+    ],
+    "cite_hashes": [
+      "843dfd429ffb2887d5a2a7cdd91c4204d0d4d267ad7dcdba1c904809c330da46"
+    ]
+  }
+}

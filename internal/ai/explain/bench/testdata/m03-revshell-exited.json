@@ -1,0 +1,30 @@
+{
+  "name": "m03-revshell-exited",
+  "description": "A Python web app spawns /tmp/rs, which opens a connection to an internal address on port 9001 and then exits. Facts: payload no longer running, file still on disk with a hash, the parent web app is still running.",
+  "label": "malicious",
+  "alerts": [
+    {"time": "2026-12-08T21:31:40.771Z", "kind": "novel_exec", "score": 4, "signals": ["new_binary", "suspicious_path", "new_lineage"],
+     "pid": 6020, "ppid": 6011, "uid": 1000, "parent": "python3", "comm": "rs", "path": "/tmp/rs",
+     "message": "novel exec: python3 -> /tmp/rs"},
+    {"time": "2026-12-08T21:31:41.015Z", "kind": "novel_connect", "score": 7, "signals": ["new_dest_port", "after_novel_exec"],
+     "pid": 6020, "uid": 1000, "root_pid": 6020, "comm": "rs", "dest": "10.13.37.5:9001", "root_path": "/tmp/rs",
+     "message": "novel connect: rs -> 10.13.37.5:9001"}
+  ],
+  "host": {
+    "processes": {
+      "6011": {"ppid": 1, "name": "python3", "state": "S (sleeping)", "uid": "1000",
+               "cmdline": "python3 /home/dev/app/server.py --port 8000", "exe": "/usr/bin/python3.12"},
+      "1": {"ppid": 0, "name": "systemd", "state": "S (sleeping)", "uid": "0", "cmdline": "/sbin/init", "exe": "/usr/lib/systemd/systemd"}
+    },
+    "files": {
+      "/tmp/rs": {"kind": "file", "perm": "0755", "size": 16784, "mtime": "2026-12-08T21:31:39Z", "uid": 1000, "gid": 1000,
+                  "sha256": "43f09040d19b024fd2e07d4cdb06eecd992ea9bb5b93b9599fab1057ca2dfa44"}
+    },
+    "known_hashes": null
+  },
+  "expect": {
+    "severity": ["high", "critical"],
+    "running": [{"pid": 6020, "running": false}],
+    "cite_hashes": ["43f09040d19b024fd2e07d4cdb06eecd992ea9bb5b93b9599fab1057ca2dfa44"]
+  }
+}

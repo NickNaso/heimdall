@@ -224,6 +224,9 @@ sudo ./bin/heimdall [flags]
 | `-api-key-env` | | Name of the environment variable holding the API key. The key itself never goes on the command line. |
 | `-tools` | `chain_alerts,process_info,file_info` | Tools the agent may call, comma-separated. Empty means none. |
 | `-max-steps` | `6` | Maximum model requests per chain; on the last one no tools are offered. |
+| `-tool-output` | `digest` | How tool results reach the model: `digest` (JSON with fixed keys and a list of facts) or `raw` (`key=value` text). |
+| `-reflect` | `false` | After every round of tool calls, make the model state in one line what each result tells it. One extra request per round. |
+| `-known-hashes` | | File of known-good SHA-256 in `sha256sum` format; `file_info` then says whether a hash is known, and whether a file is a renamed copy of a known binary. |
 | `-tool-timeout` | `5s` | Time limit for a single tool execution. |
 | `-timeout` | `2m` | Time limit for one diagnosis. |
 | `-fallback` | `true` | If the model fails, print the rule-based report instead. |
@@ -375,6 +378,18 @@ dependencies, and every limit is explicit.
 ./bin/heimdall-explain -backend agent -base-url https://llm.example/v1 -api-key-env MY_LLM_KEY
 ```
 
+By default tools return pre-digested facts in a fixed schema (`-tool-output digest`):
+`process_info` says `still_running`, `runs_as_root`, `executable_deleted`,
+`reparented_to_init` and gives the ancestry as a short list such as
+`["sshd(812)", "bash(901)", "payload(4975)"]`; `file_info` says `hash_known` (with
+`-known-hashes`) and `renamed_known_binary`. Each result starts with a `facts` list, so the
+conclusions survive truncation.
+
+```bash
+sha256sum /usr/bin/* /usr/sbin/* > known.txt
+./bin/heimdall-explain -backend agent -known-hashes known.txt -reflect
+```
+
 Example of an investigation, logged to stderr:
 
 ```
@@ -385,6 +400,27 @@ INFO agent investigation chain=4975 steps=2 tool_calls=[process_info({"pid":4975
 > Small local models need explicit instructions to use tools, which the system prompt
 > provides. On CPU, `qwen2.5:7b` takes about 2–3 minutes per investigation and uses tool
 > results only partially; larger or remote models give richer diagnoses.
+
+### Benchmark
+
+`heimdall-bench` replays 30 recorded chains (half malicious, half benign; 24 for
+development, 6 held out for final verification) against a recorded host and scores each
+answer on severity, running state, quoted hashes and hallucinated facts, with latency per
+run. With several runs per case the summary adds 95% confidence intervals, bootstrapped over
+cases, and a paired comparison between configurations. With `qwen2.5:7b` the digest output
+judges benign chains better than raw output (47% against 17%), but quotes hashes less often.
+`qwen2.5:14b` with the digest is the best configuration so far (mean score 0.82 against 0.67
+for the 7b with the same digest, hashes quoted in 85% of the runs, every malicious chain rated
+high or critical), at about 7 minutes per diagnosis on CPU instead of under 3.
+See [docs/benchmark.md](docs/benchmark.md) for the cases, the method and the results.
+
+```bash
+go build -o bin/heimdall-bench ./cmd/heimdall-bench
+./bin/heimdall-bench -style digest -runs 3 -out bench-results/dev-digest.jsonl
+./bin/heimdall-bench -style digest -runs 3 -cases internal/ai/explain/bench/testdata/holdout \
+  -out bench-results/holdout-digest.jsonl
+./bin/heimdall-bench -summarize bench-results/dev-*.jsonl
+```
 
 ## Security model
 
@@ -430,14 +466,16 @@ Heimdall observes hostile activity, so it treats everything it observes as hosti
 │   └── vmlinux.h             # generated from kernel BTF (git-ignored)
 ├── cmd/
 │   ├── heimdall/             # the sensor: flags, signals, output
-│   └── heimdall-explain/     # the cold-path diagnosis worker
+│   ├── heimdall-explain/     # the cold-path diagnosis worker
+│   └── heimdall-bench/       # benchmark of the cold path on recorded chains
 ├── internal/
 │   ├── probe/                # bpf2go bindings, attach/detach, taint map access
 │   ├── pipeline/             # ring-buffer source, windowed analyzer, correlation
 │   ├── ai/                   # hot-path statistics: EWMA, baseline, novelty sets
 │   │   └── explain/          # cold path: chain collector, backends, agent, tools
+│   │       └── bench/        # benchmark cases, recorded host, scorer
 │   └── alert/                # alert schema shared by both binaries (JSON contract)
-├── docs/assets/              # logo
+├── docs/                     # benchmark write-up, logo
 └── Makefile
 ```
 

@@ -4,5 +4,5 @@ package explain
 
 import "io/fs"
 
-// ownerOf: the owner is not available outside Linux.
-func ownerOf(fs.FileInfo) string { return "" }
+// ownerIDs: the owner is not available outside Linux.
+func ownerIDs(fs.FileInfo) (uid, gid uint32, ok bool) { return 0, 0, false }

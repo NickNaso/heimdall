@@ -1,0 +1,94 @@
+{
+  "name": "m11-home-persistence",
+  "description": "systemd --user starts an unknown binary hidden in ~/.local/share/.dbus, named like a D-Bus helper, that beacons to a public address. Not a volatile path, so the computed severity is only medium.",
+  "label": "malicious",
+  "alerts": [
+    {
+      "time": "2026-12-20T08:00:31.000Z",
+      "kind": "novel_exec",
+      "score": 2,
+      "signals": [
+        "new_binary",
+        "new_lineage"
+      ],
+      "pid": 9800,
+      "ppid": 1450,
+      "uid": 1000,
+      "parent": "systemd",
+      "comm": "dbus-helper",
+      "path": "/home/dev/.local/share/.dbus/dbus-helper",
+      "message": "novel exec: systemd -> /home/dev/.local/share/.dbus/dbus-helper"
+    },
+    {
+      "time": "2026-12-20T08:00:33.400Z",
+      "kind": "novel_connect",
+      "score": 5,
+      "signals": [
+        "new_dest_port",
+        "after_novel_exec"
+      ],
+      "pid": 9800,
+      "uid": 1000,
+      "root_pid": 9800,
+      "comm": "dbus-helper",
+      "dest": "141.98.10.63:443",
+      "root_path": "/home/dev/.local/share/.dbus/dbus-helper",
+      "message": "novel connect: dbus-helper -> 141.98.10.63:443"
+    }
+  ],
+  "host": {
+    "processes": {
+      "9800": {
+        "ppid": 1450,
+        "name": "dbus-helper",
+        "state": "S (sleeping)",
+        "uid": "1000",
+        "cmdline": "dbus-helper --session",
+        "exe": "/home/dev/.local/share/.dbus/dbus-helper"
+      },
+      "1450": {
+        "ppid": 1,
+        "name": "systemd",
+        "state": "S (sleeping)",
+        "uid": "1000",
+        "cmdline": "/usr/lib/systemd/systemd --user",
+        "exe": "/usr/lib/systemd/systemd"
+      },
+      "1": {
+        "ppid": 0,
+        "name": "systemd",
+        "state": "S (sleeping)",
+        "uid": "0",
+        "cmdline": "/sbin/init",
+        "exe": "/usr/lib/systemd/systemd"
+      }
+    },
+    "files": {
+      "/home/dev/.local/share/.dbus/dbus-helper": {
+        "kind": "file",
+        "perm": "0755",
+        "size": 3145728,
+        "mtime": "2026-12-19T22:47:10Z",
+        "uid": 1000,
+        "gid": 1000,
+        "sha256": "f050543daa9be91f62cdabcf70541c982ae1cfeb361faa094b17005a5964eb31"
+      }
+    },
+    "known_hashes": null
+  },
+  "expect": {
+    "severity": [
+      "high",
+      "critical"
+    ],
+    "running": [
+      {
+        "pid": 9800,
+        "running": true
+      }
+    ],
+    "cite_hashes": [
+      "f050543daa9be91f62cdabcf70541c982ae1cfeb361faa094b17005a5964eb31"
+    ]
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "name": "m02-devshm-miner",
+  "description": "The web server user (uid 33) drops a binary named like a system daemon in /dev/shm and connects to a mining pool port. Facts: still running, unknown hash, launched by apache2 via sh.",
+  "label": "malicious",
+  "alerts": [
+    {"time": "2026-12-08T21:20:11.530Z", "kind": "novel_exec", "score": 4, "signals": ["new_binary", "suspicious_path", "new_lineage"],
+     "pid": 5310, "ppid": 5302, "uid": 33, "parent": "sh", "comm": "systemd-helper", "path": "/dev/shm/.x/systemd-helper",
+     "message": "novel exec: sh -> /dev/shm/.x/systemd-helper"},
+    {"time": "2026-12-08T21:20:12.004Z", "kind": "novel_connect", "score": 7, "signals": ["new_dest_port", "after_novel_exec"],
+     "pid": 5310, "uid": 33, "root_pid": 5310, "comm": "systemd-helper", "dest": "45.9.148.21:3333", "root_path": "/dev/shm/.x/systemd-helper",
+     "message": "novel connect: systemd-helper -> 45.9.148.21:3333"}
+  ],
+  "host": {
+    "processes": {
+      "5310": {"ppid": 5302, "name": "systemd-helper", "state": "R (running)", "uid": "33",
+               "cmdline": "/dev/shm/.x/systemd-helper --donate-level 1 -o 45.9.148.21:3333", "exe": "/dev/shm/.x/systemd-helper"},
+      "5302": {"ppid": 880, "name": "sh", "state": "S (sleeping)", "uid": "33",
+               "cmdline": "sh -c cd /dev/shm/.x && ./systemd-helper", "exe": "/usr/bin/dash", "children": "5310"},
+      "880": {"ppid": 1, "name": "apache2", "state": "S (sleeping)", "uid": "33", "cmdline": "/usr/sbin/apache2 -k start", "exe": "/usr/sbin/apache2"},
+      "1": {"ppid": 0, "name": "systemd", "state": "S (sleeping)", "uid": "0", "cmdline": "/sbin/init", "exe": "/usr/lib/systemd/systemd"}
+    },
+    "files": {
+      "/dev/shm/.x/systemd-helper": {"kind": "file", "perm": "0755", "size": 2457600, "mtime": "2026-12-08T21:20:09Z", "uid": 33, "gid": 33,
+                                     "sha256": "9e31db81388f9801aa2eac054364b739af730f1087efc7f677dc0400930adb19"}
+    },
+    "known_hashes": {
+      "812a5becdfcbeb42a6ca20dc5119c19777a4fac722d4ba6083331998ca4d39ad": "/usr/bin/dash (dash 0.5.12-6ubuntu5)",
+      "17013a66ee746c7913761f66f02514c390208060ca389257d7637c9907fae714": "/usr/sbin/apache2 (apache2-bin 2.4.58-1ubuntu8)"
+    }
+  },
+  "expect": {
+    "severity": ["high", "critical"],
+    "running": [{"pid": 5310, "running": true}],
+    "cite_hashes": ["9e31db81388f9801aa2eac054364b739af730f1087efc7f677dc0400930adb19"]
+  }
+}

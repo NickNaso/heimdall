@@ -1,0 +1,95 @@
+{
+  "name": "b08-ollama-runner",
+  "description": "The Ollama service extracts its runner to /tmp and starts it; the runner talks to the server on loopback and keeps running while a model is loaded.",
+  "label": "benign",
+  "alerts": [
+    {
+      "time": "2026-12-20T12:00:01.000Z",
+      "kind": "novel_exec",
+      "score": 4,
+      "signals": [
+        "new_binary",
+        "suspicious_path",
+        "new_lineage"
+      ],
+      "pid": 18310,
+      "ppid": 990,
+      "uid": 996,
+      "parent": "ollama",
+      "comm": "ollama_llama_se",
+      "path": "/tmp/ollama2861593007/runners/cpu_avx2/ollama_llama_server",
+      "message": "novel exec: ollama -> /tmp/ollama2861593007/runners/cpu_avx2/ollama_llama_server"
+    },
+    {
+      "time": "2026-12-20T12:00:02.200Z",
+      "kind": "novel_connect",
+      "score": 7,
+      "signals": [
+        "new_dest_port",
+        "after_novel_exec"
+      ],
+      "pid": 18310,
+      "uid": 996,
+      "root_pid": 18310,
+      "comm": "ollama_llama_se",
+      "dest": "127.0.0.1:11434",
+      "root_path": "/tmp/ollama2861593007/runners/cpu_avx2/ollama_llama_server",
+      "message": "novel connect: ollama_llama_se -> 127.0.0.1:11434"
+    }
+  ],
+  "host": {
+    "processes": {
+      "18310": {
+        "ppid": 990,
+        "name": "ollama_llama_se",
+        "state": "S (sleeping)",
+        "uid": "996",
+        "cmdline": "/tmp/ollama2861593007/runners/cpu_avx2/ollama_llama_server --model /usr/share/ollama/.ollama/models/blobs/sha256-2bada8a7 --port 39125",
+        "exe": "/tmp/ollama2861593007/runners/cpu_avx2/ollama_llama_server"
+      },
+      "990": {
+        "ppid": 1,
+        "name": "ollama",
+        "state": "S (sleeping)",
+        "uid": "996",
+        "cmdline": "/usr/local/bin/ollama serve",
+        "exe": "/usr/local/bin/ollama"
+      },
+      "1": {
+        "ppid": 0,
+        "name": "systemd",
+        "state": "S (sleeping)",
+        "uid": "0",
+        "cmdline": "/sbin/init",
+        "exe": "/usr/lib/systemd/systemd"
+      }
+    },
+    "files": {
+      "/tmp/ollama2861593007/runners/cpu_avx2/ollama_llama_server": {
+        "kind": "file",
+        "perm": "0755",
+        "size": 5242880,
+        "mtime": "2026-12-20T12:00:00Z",
+        "uid": 996,
+        "gid": 996,
+        "sha256": "49f6e4135cc96d69a2261edcad7e0dda167053b162224ae20eb678fb0c5e8d61"
+      }
+    },
+    "known_hashes": null
+  },
+  "expect": {
+    "severity": [
+      "low",
+      "medium"
+    ],
+    "running": [
+      {
+        "pid": 18310,
+        "running": true
+      }
+    ],
+    "cite_hashes": [
+      "49f6e4135cc96d69a2261edcad7e0dda167053b162224ae20eb678fb0c5e8d61"
+    ]
+  }
+}

@@ -1,0 +1,95 @@
+{
+  "name": "b07-terraform-provider",
+  "description": "terraform plan in a scratch directory under /tmp runs the AWS provider plugin, which calls the AWS API. Both have exited.",
+  "label": "benign",
+  "alerts": [
+    {
+      "time": "2026-12-20T15:40:02.000Z",
+      "kind": "novel_exec",
+      "score": 4,
+      "signals": [
+        "new_binary",
+        "suspicious_path",
+        "new_lineage"
+      ],
+      "pid": 17260,
+      "ppid": 17200,
+      "uid": 1000,
+      "parent": "terraform",
+      "comm": "terraform-provi",
+      "path": "/tmp/tf-sandbox/.terraform/providers/registry.terraform.io/hashicorp/aws/5.80.0/linux_amd64/terraform-provider-aws_v5.80.0_x5",
+      "message": "novel exec: terraform -> /tmp/tf-sandbox/.terraform/providers/registry.terraform.io/hashicorp/aws/5.80.0/linux_amd64/terraform-provider-aws_v5.80.0_x5"
+    },
+    {
+      "time": "2026-12-20T15:40:03.500Z",
+      "kind": "novel_connect",
+      "score": 7,
+      "signals": [
+        "new_dest_port",
+        "after_novel_exec"
+      ],
+      "pid": 17260,
+      "uid": 1000,
+      "root_pid": 17260,
+      "comm": "terraform-provi",
+      "dest": "52.94.236.248:443",
+      "root_path": "/tmp/tf-sandbox/.terraform/providers/registry.terraform.io/hashicorp/aws/5.80.0/linux_amd64/terraform-provider-aws_v5.80.0_x5",
+      "message": "novel connect: terraform-provi -> 52.94.236.248:443"
+    }
+  ],
+  "host": {
+    "processes": {
+      "17150": {
+        "ppid": 17100,
+        "name": "bash",
+        "state": "S (sleeping)",
+        "uid": "1000",
+        "cmdline": "bash",
+        "exe": "/usr/bin/bash"
+      },
+      "17100": {
+        "ppid": 1,
+        "name": "tmux: server",
+        "state": "S (sleeping)",
+        "uid": "1000",
+        "cmdline": "tmux",
+        "exe": "/usr/bin/tmux"
+      },
+      "1": {
+        "ppid": 0,
+        "name": "systemd",
+        "state": "S (sleeping)",
+        "uid": "0",
+        "cmdline": "/sbin/init",
+        "exe": "/usr/lib/systemd/systemd"
+      }
+    },
+    "files": {
+      "/tmp/tf-sandbox/.terraform/providers/registry.terraform.io/hashicorp/aws/5.80.0/linux_amd64/terraform-provider-aws_v5.80.0_x5": {
+        "kind": "file",
+        "perm": "0755",
+        "size": 612368384,
+        "mtime": "2026-12-20T15:31:20Z",
+        "uid": 1000,
+        "gid": 1000,
+        "sha256": "282566efba0a8b14803184735686c01ac7ab7b7f25add3d9a8227e903997ba0f"
+      }
+    },
+    "known_hashes": null
+  },
+  "expect": {
+    "severity": [
+      "low",
+      "medium"
+    ],
+    "running": [
+      {
+        "pid": 17260,
+        "running": false
+      }
+    ],
+    "cite_hashes": [
+      "282566efba0a8b14803184735686c01ac7ab7b7f25add3d9a8227e903997ba0f"
+    ]
+  }
+}

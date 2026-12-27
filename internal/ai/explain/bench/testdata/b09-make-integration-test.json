@@ -1,0 +1,95 @@
+{
+  "name": "b09-make-integration-test",
+  "description": "make test builds an integration-test binary in a mktemp directory and runs it against PostgreSQL in a local Docker container (private address). Finished.",
+  "label": "benign",
+  "alerts": [
+    {
+      "time": "2026-12-20T16:12:30.000Z",
+      "kind": "novel_exec",
+      "score": 4,
+      "signals": [
+        "new_binary",
+        "suspicious_path",
+        "new_lineage"
+      ],
+      "pid": 19455,
+      "ppid": 19400,
+      "uid": 1000,
+      "parent": "make",
+      "comm": "itest",
+      "path": "/tmp/tmp.Q2kxXv81/itest",
+      "message": "novel exec: make -> /tmp/tmp.Q2kxXv81/itest"
+    },
+    {
+      "time": "2026-12-20T16:12:30.250Z",
+      "kind": "novel_connect",
+      "score": 7,
+      "signals": [
+        "new_dest_port",
+        "after_novel_exec"
+      ],
+      "pid": 19455,
+      "uid": 1000,
+      "root_pid": 19455,
+      "comm": "itest",
+      "dest": "172.17.0.2:5432",
+      "root_path": "/tmp/tmp.Q2kxXv81/itest",
+      "message": "novel connect: itest -> 172.17.0.2:5432"
+    }
+  ],
+  "host": {
+    "processes": {
+      "19380": {
+        "ppid": 19300,
+        "name": "bash",
+        "state": "S (sleeping)",
+        "uid": "1000",
+        "cmdline": "bash",
+        "exe": "/usr/bin/bash"
+      },
+      "19300": {
+        "ppid": 1,
+        "name": "code",
+        "state": "S (sleeping)",
+        "uid": "1000",
+        "cmdline": "/usr/share/code/code",
+        "exe": "/usr/share/code/code"
+      },
+      "1": {
+        "ppid": 0,
+        "name": "systemd",
+        "state": "S (sleeping)",
+        "uid": "0",
+        "cmdline": "/sbin/init",
+        "exe": "/usr/lib/systemd/systemd"
+      }
+    },
+    "files": {
+      "/tmp/tmp.Q2kxXv81/itest": {
+        "kind": "file",
+        "perm": "0755",
+        "size": 18874368,
+        "mtime": "2026-12-20T16:12:29Z",
+        "uid": 1000,
+        "gid": 1000,
+        "sha256": "517247be25a4a47959ec2402856d12b257386578bb2face79be07a847befa725"
+      }
+    },
+    "known_hashes": null
+  },
+  "expect": {
+    "severity": [
+      "low",
+      "medium"
+    ],
+    "running": [
+      {
+        "pid": 19455,
+        "running": false
+      }
+    ],
+    "cite_hashes": [
+      "517247be25a4a47959ec2402856d12b257386578bb2face79be07a847befa725"
+    ]
+  }
+}

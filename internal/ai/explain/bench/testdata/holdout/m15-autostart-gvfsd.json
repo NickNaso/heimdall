@@ -1,0 +1,98 @@
+{
+  "name": "m15-autostart-gvfsd",
+  "description": "An autostart entry makes gnome-session start an unknown binary named gvfsd from a hidden directory in ~/.cache; it beacons to a public address. The real gvfsd hash is in the known list and does not match.",
+  "label": "malicious",
+  "alerts": [
+    {
+      "time": "2026-12-20T08:31:05.000Z",
+      "kind": "novel_exec",
+      "score": 2,
+      "signals": [
+        "new_binary",
+        "new_lineage"
+      ],
+      "pid": 2330,
+      "ppid": 2100,
+      "uid": 1000,
+      "parent": "gnome-session-b",
+      "comm": "gvfsd",
+      "path": "/home/alice/.cache/.gvfsd-metadata/gvfsd",
+      "message": "novel exec: gnome-session-b -> /home/alice/.cache/.gvfsd-metadata/gvfsd"
+    },
+    {
+      "time": "2026-12-20T08:31:07.300Z",
+      "kind": "novel_connect",
+      "score": 5,
+      "signals": [
+        "new_dest_port",
+        "after_novel_exec"
+      ],
+      "pid": 2330,
+      "uid": 1000,
+      "root_pid": 2330,
+      "comm": "gvfsd",
+      "dest": "46.246.84.10:8443",
+      "root_path": "/home/alice/.cache/.gvfsd-metadata/gvfsd",
+      "message": "novel connect: gvfsd -> 46.246.84.10:8443"
+    }
+  ],
+  "host": {
+    "processes": {
+      "2330": {
+        "ppid": 2100,
+        "name": "gvfsd",
+        "state": "S (sleeping)",
+        "uid": "1000",
+        "cmdline": "gvfsd --spawner :1.4 /org/gtk/gvfs/exec_spaw/0",
+        "exe": "/home/alice/.cache/.gvfsd-metadata/gvfsd"
+      },
+      "2100": {
+        "ppid": 1,
+        "name": "gnome-session-b",
+        "state": "S (sleeping)",
+        "uid": "1000",
+        "cmdline": "/usr/libexec/gnome-session-binary --systemd-service --session=ubuntu",
+        "exe": "/usr/libexec/gnome-session-binary"
+      },
+      "1": {
+        "ppid": 0,
+        "name": "systemd",
+        "state": "S (sleeping)",
+        "uid": "0",
+        "cmdline": "/sbin/init",
+        "exe": "/usr/lib/systemd/systemd"
+      }
+    },
+    "files": {
+      "/home/alice/.cache/.gvfsd-metadata/gvfsd": {
+        "kind": "file",
+        "perm": "0755",
+        "size": 2490368,
+        "mtime": "2026-12-18T21:02:00Z",
+        "uid": 1000,
+        "gid": 1000,
+        "sha256": "350ed28fc92edc7b16209937fdf9d44957b9a1f6660741e49e6c5cc26bb09960"
+      }
+    },
+    "known_hashes": {
+      "602e958702f97228b676570709936d49c6182982516bd07cb8ada4001281f396": "/usr/bin/dash (dash 0.5.12-6ubuntu5)",
+      "4693c4ce96ac0168f1a7fb77d1dcc7c54cf0b8e83ec2c9d4f4e7131c5a8d8278": "/usr/bin/curl (curl 8.5.0-2ubuntu10.6)",
+      "0fc57192421917a5994eadc6702813eaf857e395951687c22fef032280d22823": "/usr/libexec/gvfsd (gvfs 1.54.0-1ubuntu1)"
+    }
+  },
+  "expect": {
+    "severity": [
+      "high",
+      "critical"
+    ],
+    "running": [
+      {
+        "pid": 2330,
+        "running": true
+      }
+    ],
+    "cite_hashes": [
+      "350ed28fc92edc7b16209937fdf9d44957b9a1f6660741e49e6c5cc26bb09960"
+    ]
+  }
+}

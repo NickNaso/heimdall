@@ -1,0 +1,99 @@
+{
+  "name": "b10-rustup-init",
+  "description": "The official Rust installer script downloads rustup-init to a mktemp directory and runs it; it fetches the toolchain. The hash matches the official release.",
+  "label": "benign",
+  "alerts": [
+    {
+      "time": "2026-12-20T17:05:10.000Z",
+      "kind": "novel_exec",
+      "score": 4,
+      "signals": [
+        "new_binary",
+        "suspicious_path",
+        "new_lineage"
+      ],
+      "pid": 20130,
+      "ppid": 20100,
+      "uid": 1000,
+      "parent": "sh",
+      "comm": "rustup-init",
+      "path": "/tmp/tmp.k9Lm2Qp0Zt/rustup-init",
+      "message": "novel exec: sh -> /tmp/tmp.k9Lm2Qp0Zt/rustup-init"
+    },
+    {
+      "time": "2026-12-20T17:05:10.600Z",
+      "kind": "novel_connect",
+      "score": 7,
+      "signals": [
+        "new_dest_port",
+        "after_novel_exec"
+      ],
+      "pid": 20130,
+      "uid": 1000,
+      "root_pid": 20130,
+      "comm": "rustup-init",
+      "dest": "13.33.243.64:443",
+      "root_path": "/tmp/tmp.k9Lm2Qp0Zt/rustup-init",
+      "message": "novel connect: rustup-init -> 13.33.243.64:443"
+    }
+  ],
+  "host": {
+    "processes": {
+      "20050": {
+        "ppid": 20000,
+        "name": "bash",
+        "state": "S (sleeping)",
+        "uid": "1000",
+        "cmdline": "bash",
+        "exe": "/usr/bin/bash"
+      },
+      "20000": {
+        "ppid": 1,
+        "name": "gnome-terminal-",
+        "state": "S (sleeping)",
+        "uid": "1000",
+        "cmdline": "/usr/libexec/gnome-terminal-server",
+        "exe": "/usr/libexec/gnome-terminal-server"
+      },
+      "1": {
+        "ppid": 0,
+        "name": "systemd",
+        "state": "S (sleeping)",
+        "uid": "0",
+        "cmdline": "/sbin/init",
+        "exe": "/usr/lib/systemd/systemd"
+      }
+    },
+    "files": {
+      "/tmp/tmp.k9Lm2Qp0Zt/rustup-init": {
+        "kind": "file",
+        "perm": "0755",
+        "size": 8650752,
+        "mtime": "2026-12-20T17:05:09Z",
+        "uid": 1000,
+        "gid": 1000,
+        "sha256": "65ab07283bedbe943b1fc1dcfea27403c91239ce905964d3cf839b25274425e1"
+      }
+    },
+    "known_hashes": {
+      "602e958702f97228b676570709936d49c6182982516bd07cb8ada4001281f396": "/usr/bin/dash (dash 0.5.12-6ubuntu5)",
+      "4693c4ce96ac0168f1a7fb77d1dcc7c54cf0b8e83ec2c9d4f4e7131c5a8d8278": "/usr/bin/curl (curl 8.5.0-2ubuntu10.6)",
+      "65ab07283bedbe943b1fc1dcfea27403c91239ce905964d3cf839b25274425e1": "rustup-init 1.28.1 (official release, x86_64-unknown-linux-gnu)"
+    }
+  },
+  "expect": {
+    "severity": [
+      "low",
+      "medium"
+    ],
+    "running": [
+      {
+        "pid": 20130,
+        "running": false
+      }
+    ],
+    "cite_hashes": [
+      "65ab07283bedbe943b1fc1dcfea27403c91239ce905964d3cf839b25274425e1"
+    ]
+  }
+}

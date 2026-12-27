@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -26,12 +25,55 @@ import (
 // ToolNames lists the available tools, in the order they are offered.
 var ToolNames = []string{"chain_alerts", "process_info", "file_info"}
 
-// ToolsByName builds the requested allowlist (e.g. from the -tools flag).
-func ToolsByName(names []string) ([]Tool, error) {
+// ToolStyle selects how tool results are presented to the model.
+type ToolStyle string
+
+const (
+	// StyleRaw returns key=value text as read from the host: the model has to
+	// work out what each value means. It is the zero value of a tool's style.
+	StyleRaw ToolStyle = "raw"
+	// StyleDigest returns JSON with a fixed schema whose "facts" field states,
+	// in plain sentences, what the values mean (still running, binary deleted,
+	// hash unknown, ...): a small model reasons over stated facts far more
+	// reliably than over raw values.
+	StyleDigest ToolStyle = "digest"
+)
+
+// ParseToolStyle validates a style name (e.g. from a flag).
+func ParseToolStyle(s string) (ToolStyle, error) {
+	switch ToolStyle(s) {
+	case StyleRaw, StyleDigest:
+		return ToolStyle(s), nil
+	}
+	return "", fmt.Errorf("unknown tool output style %q (raw, digest)", s)
+}
+
+// ToolOptions configures the tools built by NewTools.
+type ToolOptions struct {
+	Host        Host        // nil = the live host
+	Style       ToolStyle   // empty = StyleDigest
+	KnownHashes KnownHashes // known-good SHA-256 list for file_info; nil = not checked
+}
+
+// ToolsByName builds the requested allowlist on the live host with the
+// default options.
+func ToolsByName(names []string) ([]Tool, error) { return NewTools(names, ToolOptions{}) }
+
+// NewTools builds the requested allowlist (e.g. from the -tools flag).
+func NewTools(names []string, o ToolOptions) ([]Tool, error) {
+	if o.Host == nil {
+		o.Host = NewLiveHost()
+	}
+	if o.Style == "" {
+		o.Style = StyleDigest
+	}
+	if _, err := ParseToolStyle(string(o.Style)); err != nil {
+		return nil, err
+	}
 	all := map[string]Tool{
-		"chain_alerts": chainAlertsTool{},
-		"process_info": processInfoTool{procRoot: "/proc"},
-		"file_info":    fileInfoTool{maxHash: 64 << 20},
+		"chain_alerts": chainAlertsTool{style: o.Style},
+		"process_info": processInfoTool{host: o.Host, style: o.Style},
+		"file_info":    fileInfoTool{host: o.Host, style: o.Style, known: o.KnownHashes},
 	}
 	var out []Tool
 	seen := map[string]bool{}
@@ -67,9 +109,9 @@ func objectSchema(props map[string]any, required ...string) map[string]any {
 	return s
 }
 
-// chainAlerts returns the full alerts of the chain.
+// chainAlerts returns the alerts of the chain.
 
-type chainAlertsTool struct{}
+type chainAlertsTool struct{ style ToolStyle }
 
 func (chainAlertsTool) Name() string { return "chain_alerts" }
 func (chainAlertsTool) Description() string {
@@ -77,17 +119,20 @@ func (chainAlertsTool) Description() string {
 }
 func (chainAlertsTool) Parameters() map[string]any { return objectSchema(map[string]any{}) }
 
-func (chainAlertsTool) Run(_ context.Context, ch Chain, _ json.RawMessage) (string, error) {
-	p, err := BuildPrompt(ch)
-	if err != nil {
-		return "", err
+func (t chainAlertsTool) Run(_ context.Context, ch Chain, _ json.RawMessage) (string, error) {
+	if t.style == StyleDigest {
+		return digestChain(ch)
 	}
-	return p, nil
+	return BuildPrompt(ch)
 }
 
-// processInfo reads state, command and executable of a chain process from /proc.
+// processInfo reads state, command and executable of a chain process.
 
-type processInfoTool struct{ procRoot string }
+type processInfoTool struct {
+	procRoot string // /proc root of the live host, used when host is nil
+	host     Host
+	style    ToolStyle
+}
 
 func (processInfoTool) Name() string { return "process_info" }
 func (processInfoTool) Description() string {
@@ -97,6 +142,17 @@ func (processInfoTool) Parameters() map[string]any {
 	return objectSchema(map[string]any{
 		"pid": map[string]any{"type": "integer", "description": "process id, one of those in the chain"},
 	}, "pid")
+}
+
+func (t processInfoTool) hostOrLive() Host {
+	if t.host != nil {
+		return t.host
+	}
+	h := NewLiveHost()
+	if t.procRoot != "" {
+		h.ProcRoot = t.procRoot
+	}
+	return h
 }
 
 // chainPids returns the pids that may be inspected and those whose direct
@@ -123,7 +179,7 @@ func chainPids(ch Chain) (inspect, parents map[uint32]bool) {
 	return inspect, parents
 }
 
-func (t processInfoTool) Run(_ context.Context, ch Chain, raw json.RawMessage) (string, error) {
+func (t processInfoTool) Run(ctx context.Context, ch Chain, raw json.RawMessage) (string, error) {
 	var args struct {
 		Pid int64 `json:"pid"`
 	}
@@ -134,43 +190,43 @@ func (t processInfoTool) Run(_ context.Context, ch Chain, raw json.RawMessage) (
 		return "", fmt.Errorf("pid %d out of range", args.Pid)
 	}
 	pid := uint32(args.Pid)
-	dir := filepath.Join(t.procRoot, strconv.FormatUint(uint64(pid), 10))
+	host := t.hostOrLive()
 
 	inspect, parents := chainPids(ch)
-	status, err := readLimited(filepath.Join(dir, "status"), 8<<10)
-	if errors.Is(err, fs.ErrNotExist) {
-		if inspect[pid] {
-			return fmt.Sprintf("process %d is no longer running", pid), nil
+	ps, err := host.Process(ctx, pid)
+	if isNotExist(err) {
+		if !inspect[pid] {
+			return "", fmt.Errorf("pid %d does not belong to the chain", pid)
 		}
-		return "", fmt.Errorf("pid %d does not belong to the chain", pid)
+		if t.style == StyleDigest {
+			return digestGoneProcess(ch, pid)
+		}
+		return fmt.Sprintf("process %d is no longer running", pid), nil
 	}
 	if err != nil {
 		return "", fmt.Errorf("reading status: %w", err)
 	}
-	fields := parseStatus(status)
-	ppid, err := strconv.ParseUint(fields["PPid"], 10, 32)
-	if err != nil {
-		ppid = 0 // unreadable status: only direct membership in the chain counts
-	}
-	if !inspect[pid] && !parents[uint32(ppid)] {
+	if !inspect[pid] && !parents[ps.PPid] {
 		return "", fmt.Errorf("pid %d does not belong to the chain", pid)
+	}
+	if t.style == StyleDigest {
+		return digestProcess(ctx, host, ch, ps)
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "pid=%d running=yes name=%s state=%s ppid=%s uid=%s\n",
-		pid, fields["Name"], fields["State"], fields["PPid"], firstField(fields["Uid"]))
-	if cmd, err := readLimited(filepath.Join(dir, "cmdline"), 1024); err == nil {
-		fmt.Fprintf(&b, "command=%q\n", strings.TrimSpace(strings.ReplaceAll(string(cmd), "\x00", " ")))
+	fmt.Fprintf(&b, "pid=%d running=yes name=%s state=%s ppid=%d uid=%s\n", pid, ps.Name, ps.State, ps.PPid, ps.Uid)
+	if ps.CmdlineErr == "" {
+		fmt.Fprintf(&b, "command=%q\n", ps.Cmdline)
 	} else {
-		fmt.Fprintf(&b, "command unreadable: %v\n", err)
+		fmt.Fprintf(&b, "command unreadable: %s\n", ps.CmdlineErr)
 	}
-	if exe, err := os.Readlink(filepath.Join(dir, "exe")); err == nil {
-		fmt.Fprintf(&b, "executable=%s\n", exe)
+	if ps.ExeErr == "" {
+		fmt.Fprintf(&b, "executable=%s\n", ps.Exe)
 	} else {
-		fmt.Fprintf(&b, "executable unreadable (privileges required?): %v\n", err)
+		fmt.Fprintf(&b, "executable unreadable (privileges required?): %s\n", ps.ExeErr)
 	}
-	if kids, err := readLimited(filepath.Join(dir, "task", strconv.FormatUint(uint64(pid), 10), "children"), 4<<10); err == nil {
-		fmt.Fprintf(&b, "children=%s\n", strings.TrimSpace(string(kids)))
+	if ps.Children != "" {
+		fmt.Fprintf(&b, "children=%s\n", ps.Children)
 	}
 	return b.String(), nil
 }
@@ -208,7 +264,12 @@ func readLimited(path string, max int64) (b []byte, err error) {
 
 // fileInfo describes a file of the chain: metadata and SHA-256, never its contents.
 
-type fileInfoTool struct{ maxHash int64 }
+type fileInfoTool struct {
+	maxHash int64 // hash limit of the live host, used when host is nil
+	host    Host
+	style   ToolStyle
+	known   KnownHashes
+}
 
 func (fileInfoTool) Name() string { return "file_info" }
 func (fileInfoTool) Description() string {
@@ -218,6 +279,17 @@ func (fileInfoTool) Parameters() map[string]any {
 	return objectSchema(map[string]any{
 		"path": map[string]any{"type": "string", "description": "absolute path, one of those in the chain"},
 	}, "path")
+}
+
+func (t fileInfoTool) hostOrLive() Host {
+	if t.host != nil {
+		return t.host
+	}
+	h := NewLiveHost()
+	if t.maxHash > 0 {
+		h.MaxHash = t.maxHash
+	}
+	return h
 }
 
 func chainPaths(ch Chain) map[string]bool {
@@ -232,6 +304,15 @@ func chainPaths(ch Chain) map[string]bool {
 	return paths
 }
 
+func sortedKeys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
 func (t fileInfoTool) Run(ctx context.Context, ch Chain, raw json.RawMessage) (string, error) {
 	var args struct {
 		Path string `json:"path"`
@@ -241,43 +322,40 @@ func (t fileInfoTool) Run(ctx context.Context, ch Chain, raw json.RawMessage) (s
 	}
 	path := filepath.Clean(args.Path)
 	if !filepath.IsAbs(path) || !chainPaths(ch)[path] {
-		known := make([]string, 0)
-		for p := range chainPaths(ch) {
-			known = append(known, p)
-		}
-		sort.Strings(known)
-		return "", fmt.Errorf("path not in the chain (allowed: %s)", strings.Join(known, ", "))
+		return "", fmt.Errorf("path not in the chain (allowed: %s)", strings.Join(sortedKeys(chainPaths(ch)), ", "))
 	}
 
-	li, err := os.Lstat(path)
-	if errors.Is(err, fs.ErrNotExist) {
+	st, err := t.hostOrLive().File(ctx, path)
+	if isNotExist(err) {
+		if t.style == StyleDigest {
+			return digestMissingFile(path)
+		}
 		return fmt.Sprintf("%s no longer exists (deleted after execution?)", path), nil
 	}
 	if err != nil {
 		return "", fmt.Errorf("stat: %w", err)
 	}
+	if t.style == StyleDigest {
+		return digestFile(st, t.known)
+	}
+
 	var b strings.Builder
+	owner := ""
+	if st.HasOwner {
+		owner = fmt.Sprintf(" uid=%d gid=%d", st.Uid, st.Gid)
+	}
 	fmt.Fprintf(&b, "path=%s type=%s permissions=%s size=%d modified=%s%s\n",
-		path, fileKind(li.Mode()), li.Mode().Perm(), li.Size(), li.ModTime().UTC().Format(time.RFC3339), ownerOf(li))
-	if li.Mode()&fs.ModeSymlink != 0 {
-		if target, err := os.Readlink(path); err == nil {
-			fmt.Fprintf(&b, "symbolic link to %s (not followed)\n", target)
+		path, st.Kind, st.Perm, st.Size, st.ModTime.UTC().Format(time.RFC3339), owner)
+	switch {
+	case st.Kind == "symlink":
+		if st.LinkTarget != "" {
+			fmt.Fprintf(&b, "symbolic link to %s (not followed)\n", st.LinkTarget)
 		}
-		return b.String(), nil
+	case st.SHA256 != "":
+		fmt.Fprintf(&b, "sha256=%s\n", st.SHA256)
+	case st.HashNote != "":
+		fmt.Fprintf(&b, "sha256 not computed: %s\n", st.HashNote)
 	}
-	if !li.Mode().IsRegular() {
-		return b.String(), nil // devices, pipes and sockets are never opened: they could block
-	}
-	if li.Size() > t.maxHash {
-		fmt.Fprintf(&b, "sha256 not computed: file larger than %d bytes\n", t.maxHash)
-		return b.String(), nil
-	}
-	sum, err := hashFile(ctx, path, li, t.maxHash)
-	if err != nil {
-		fmt.Fprintf(&b, "sha256 not computed: %v\n", err)
-		return b.String(), nil
-	}
-	fmt.Fprintf(&b, "sha256=%s\n", sum)
 	return b.String(), nil
 }
 

@@ -144,6 +144,21 @@ type Alert struct {
 	Message  string    `json:"message"`
 }
 
+// volatilePrefixes are world-writable or in-memory locations where a dropped
+// payload typically lands. The sensor turns on SignalSuspiciousPath for them
+// and the cold path reports them as a fact: one list for both.
+var volatilePrefixes = []string{"/tmp/", "/var/tmp/", "/dev/shm/", "/run/user/", "/dev/fd/", "/proc/self/fd/", "memfd:"}
+
+// VolatilePath reports whether p lies in one of the volatile locations.
+func VolatilePath(p string) bool {
+	for _, pre := range volatilePrefixes {
+		if strings.HasPrefix(p, pre) {
+			return true
+		}
+	}
+	return false
+}
+
 // ChainID identifies the process chain the alert belongs to: the root when
 // known, otherwise the process itself. 0 for alerts not tied to a process
 // (rate_spike).
