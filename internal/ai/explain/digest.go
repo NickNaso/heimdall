@@ -25,10 +25,40 @@ import (
 // conclusions. Strings observed on the host are always %q-quoted inside facts:
 // a path cannot end a sentence and start an instruction.
 
-// KnownHashes maps a known-good SHA-256 (lowercase hex) to a label that starts
-// with the path of the file it belongs to, as sha256sum prints it (anything
-// after the first space is free text, e.g. the package).
-type KnownHashes map[string]string
+// KnownHashes maps a known-good SHA-256 (lowercase hex) to the labels of every
+// file that has it: identical files (dash and sh, the applets of busybox) share
+// one hash. A label starts with the path of the file, as sha256sum prints it
+// (anything after the first space is free text, e.g. the package).
+type KnownHashes map[string][]string
+
+// hashVerdict is what the known-good list says about a file.
+type hashVerdict struct {
+	Status  string // yes, no, not_checked, no_hash
+	As      string // label of the known file; the one with the same name when there is one
+	Others  int    // how many more known files have the same contents
+	Renamed bool   // known contents under a name that none of the known files has
+}
+
+func (k KnownHashes) judge(st FileState) hashVerdict {
+	switch {
+	case st.SHA256 == "":
+		return hashVerdict{Status: "no_hash"}
+	case k == nil:
+		return hashVerdict{Status: "not_checked"}
+	}
+	labels := k[st.SHA256]
+	if len(labels) == 0 {
+		return hashVerdict{Status: "no"}
+	}
+	v := hashVerdict{Status: "yes", As: labels[0], Others: len(labels) - 1, Renamed: true}
+	for _, l := range labels {
+		if path.Base(firstField(l)) == path.Base(st.Path) {
+			v.As, v.Renamed = l, false
+			break
+		}
+	}
+	return v
+}
 
 // LoadKnownHashes reads a list in sha256sum format: "<64 hex>  <label>", one
 // per line; blank lines and lines starting with # are ignored.
@@ -46,7 +76,8 @@ func LoadKnownHashes(r io.Reader) (KnownHashes, error) {
 		if len(sum) != 64 || strings.Trim(sum, "0123456789abcdef") != "" {
 			return nil, fmt.Errorf("known hashes, line %d: not a SHA-256", n)
 		}
-		out[sum] = strings.TrimPrefix(strings.TrimSpace(label), "*") // sha256sum -b marks binary mode with *
+		label = strings.TrimPrefix(strings.TrimSpace(label), "*") // sha256sum -b marks binary mode with *
+		out[sum] = append(out[sum], label)
 	}
 	if err := sc.Err(); err != nil {
 		return nil, fmt.Errorf("known hashes: %w", err)
@@ -183,7 +214,8 @@ type processDigest struct {
 	Name                    string   `json:"name,omitempty"`
 	State                   string   `json:"state,omitempty"`
 	Uid                     string   `json:"uid,omitempty"`
-	RunsAsRoot              bool     `json:"runs_as_root"`
+	EffectiveUid            string   `json:"effective_uid,omitempty"`
+	RunsAsRoot              bool     `json:"runs_as_root"` // by effective uid
 	Command                 string   `json:"command,omitempty"`
 	Executable              string   `json:"executable,omitempty"`
 	ExecutableDeleted       bool     `json:"executable_deleted"`
@@ -221,6 +253,19 @@ func digestGoneProcess(ch Chain, pid uint32) (string, error) {
 	})
 }
 
+// digestExitedProcess describes a process that has exited but is still listed
+// in /proc. Its executable and command line are already gone.
+func digestExitedProcess(ch Chain, ps ProcessState) (string, error) {
+	role := roleOf(ch, ps.Pid)
+	return marshalDigest(processDigest{
+		Tool: "process_info", Pid: ps.Pid, Role: role, StillRunning: false,
+		Name: ps.Name, State: ps.State, Uid: ps.Uid, EffectiveUid: ps.effectiveUid(),
+		Facts: []string{fmt.Sprintf("process %d (%s) is NOT running any more: it has exited and only its entry in the process table is left (state %s), until its parent (pid %d) reaps it",
+			ps.Pid, strings.ReplaceAll(role, "_", " "), ps.State, ps.PPid)},
+		Children: []uint32{}, Ancestry: []string{},
+	})
+}
+
 // alertedPpid returns the parent pid the sensor saw for pid at exec time.
 func alertedPpid(ch Chain, pid uint32) uint32 {
 	for _, a := range ch.Alerts {
@@ -236,7 +281,7 @@ func digestProcess(ctx context.Context, host Host, ch Chain, ps ProcessState) (s
 	exe, deleted := strings.CutSuffix(ps.Exe, " (deleted)")
 	d := processDigest{
 		Tool: "process_info", Pid: ps.Pid, Role: role, StillRunning: true,
-		Name: ps.Name, State: ps.State, Uid: ps.Uid, RunsAsRoot: ps.Uid == "0",
+		Name: ps.Name, State: ps.State, Uid: ps.Uid, EffectiveUid: ps.effectiveUid(), RunsAsRoot: ps.effectiveUid() == "0",
 		Command: ps.Cmdline, Executable: exe, ExecutableDeleted: deleted && exe != "",
 		ExecutableInVolatileDir: alert.VolatilePath(exe),
 		Children:                []uint32{}, Ancestry: []string{},
@@ -265,8 +310,13 @@ func digestProcess(ctx context.Context, host Host, ch Chain, ps ProcessState) (s
 	}
 
 	f := []string{fmt.Sprintf("process %d (%s) is STILL RUNNING as %q with uid %s", ps.Pid, strings.ReplaceAll(role, "_", " "), ps.Name, ps.Uid)}
-	if d.RunsAsRoot {
+	switch {
+	case d.RunsAsRoot && ps.Uid != "0":
+		f = append(f, fmt.Sprintf("it runs as root: its effective uid is 0, although uid %s started it", ps.Uid))
+	case d.RunsAsRoot:
 		f = append(f, "it runs as root (uid 0)")
+	case d.EffectiveUid != ps.Uid:
+		f = append(f, fmt.Sprintf("its effective uid is %s", d.EffectiveUid))
 	}
 	if d.ExecutableDeleted {
 		f = append(f, fmt.Sprintf("its executable %q was DELETED from disk while the process keeps running: a common way for a payload to hide", exe))
@@ -275,7 +325,7 @@ func digestProcess(ctx context.Context, host Host, ch Chain, ps ProcessState) (s
 		f = append(f, fmt.Sprintf("its executable %q lives in a volatile, world-writable directory", exe))
 	}
 	if d.ReparentedToInit {
-		f = append(f, fmt.Sprintf("its original parent (pid %d) is gone and it was re-parented to init (pid 1): it detached itself, like a daemon or a backdoor", alertedPpid(ch, ps.Pid)))
+		f = append(f, fmt.Sprintf("its original parent (pid %d) is gone and it was re-parented to init (pid 1); whether it detached on purpose or its parent just exited is not known", alertedPpid(ch, ps.Pid)))
 	}
 	if len(d.Children) > 0 {
 		f = append(f, fmt.Sprintf("it has %d running child process(es): %v", len(d.Children), d.Children))
@@ -333,15 +383,16 @@ func citeHash(sum string) string {
 func digestMissingFile(p string) (string, error) {
 	return marshalDigest(fileDigest{
 		Tool: "file_info", Path: p, Exists: false, InVolatileDir: alert.VolatilePath(p), HashKnown: "no_hash",
-		Facts: []string{fmt.Sprintf("the file %q NO LONGER EXISTS: it was deleted after it was executed, so no fingerprint can be taken", p)},
+		Facts: []string{fmt.Sprintf("the file %q NO LONGER EXISTS at this path, so no fingerprint can be taken; whether it was deleted, renamed or moved is not known", p)},
 	})
 }
 
 func digestFile(st FileState, known KnownHashes) (string, error) {
+	v := known.judge(st)
 	d := fileDigest{
 		Tool: "file_info", Path: st.Path, Exists: true, Type: st.Kind, Permissions: st.Perm.String(),
 		Size: st.Size, Modified: st.ModTime.UTC().Format(time.RFC3339), InVolatileDir: alert.VolatilePath(st.Path),
-		SHA256: st.SHA256, HashKnown: "no_hash",
+		SHA256: st.SHA256, HashKnown: v.Status, HashKnownAs: v.As, RenamedKnownBinary: v.Renamed,
 	}
 	if st.HasOwner {
 		uid := st.Uid
@@ -357,25 +408,22 @@ func digestFile(st FileState, known KnownHashes) (string, error) {
 	switch {
 	case st.Kind == "symlink":
 		f = append(f, fmt.Sprintf("it is a symbolic link to %q (not followed, not hashed)", st.LinkTarget))
-	case st.SHA256 == "":
+	case v.Status == "no_hash":
 		if st.HashNote != "" {
 			f = append(f, "no SHA-256: "+st.HashNote)
 		}
-	case known == nil:
-		d.HashKnown = "not_checked"
+	case v.Status == "not_checked":
 		f = append(f, citeHash(st.SHA256)+"; no known-good hash list is configured, so the hash cannot be judged")
+	case v.Status == "no":
+		f = append(f, fmt.Sprintf("%s: it is NOT in the known-good list (%d entries): an unknown binary", citeHash(st.SHA256), len(known)))
 	default:
-		label, ok := known[st.SHA256]
-		if !ok {
-			d.HashKnown = "no"
-			f = append(f, fmt.Sprintf("%s: it is NOT in the known-good list (%d entries): an unknown binary", citeHash(st.SHA256), len(known)))
-			break
+		match := fmt.Sprintf("%s: it MATCHES the known-good file %q", citeHash(st.SHA256), v.As)
+		if v.Others > 0 {
+			match += fmt.Sprintf(" (and %d more known file(s) with the same contents)", v.Others)
 		}
-		d.HashKnown, d.HashKnownAs = "yes", label
-		f = append(f, fmt.Sprintf("%s: it MATCHES the known-good file %q", citeHash(st.SHA256), label))
-		if kb, b := path.Base(firstField(label)), path.Base(st.Path); kb != b {
-			d.RenamedKnownBinary = true
-			f = append(f, fmt.Sprintf("but this copy is named %q, not %q: a known program renamed to look like something else", b, kb))
+		f = append(f, match)
+		if v.Renamed {
+			f = append(f, fmt.Sprintf("but this copy is named %q, not %q: a known program renamed to look like something else", path.Base(st.Path), path.Base(firstField(v.As))))
 		} else if d.InVolatileDir {
 			f = append(f, "it is an unmodified copy of a known program, run from a temporary directory")
 		}

@@ -210,11 +210,18 @@ func (t processInfoTool) Run(ctx context.Context, ch Chain, raw json.RawMessage)
 		return "", fmt.Errorf("pid %d does not belong to the chain", pid)
 	}
 	if t.style == StyleDigest {
+		if ps.Exited() {
+			return digestExitedProcess(ch, ps)
+		}
 		return digestProcess(ctx, host, ch, ps)
+	}
+	if ps.Exited() {
+		return fmt.Sprintf("pid=%d running=no name=%s state=%s ppid=%d uid=%s euid=%s (exited, not yet reaped by its parent)\n",
+			pid, ps.Name, ps.State, ps.PPid, ps.Uid, ps.effectiveUid()), nil
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "pid=%d running=yes name=%s state=%s ppid=%d uid=%s\n", pid, ps.Name, ps.State, ps.PPid, ps.Uid)
+	fmt.Fprintf(&b, "pid=%d running=yes name=%s state=%s ppid=%d uid=%s euid=%s\n", pid, ps.Name, ps.State, ps.PPid, ps.Uid, ps.effectiveUid())
 	if ps.CmdlineErr == "" {
 		fmt.Fprintf(&b, "command=%q\n", ps.Cmdline)
 	} else {
@@ -330,7 +337,7 @@ func (t fileInfoTool) Run(ctx context.Context, ch Chain, raw json.RawMessage) (s
 		if t.style == StyleDigest {
 			return digestMissingFile(path)
 		}
-		return fmt.Sprintf("%s no longer exists (deleted after execution?)", path), nil
+		return fmt.Sprintf("%s no longer exists at this path (deleted, renamed or moved: not known)", path), nil
 	}
 	if err != nil {
 		return "", fmt.Errorf("stat: %w", err)
@@ -352,7 +359,12 @@ func (t fileInfoTool) Run(ctx context.Context, ch Chain, raw json.RawMessage) (s
 			fmt.Fprintf(&b, "symbolic link to %s (not followed)\n", st.LinkTarget)
 		}
 	case st.SHA256 != "":
-		fmt.Fprintf(&b, "sha256=%s\n", st.SHA256)
+		v := t.known.judge(st)
+		fmt.Fprintf(&b, "sha256=%s\nknown_good=%s", st.SHA256, v.Status)
+		if v.Status == "yes" {
+			fmt.Fprintf(&b, " known_as=%q other_known_names=%d renamed=%t", v.As, v.Others, v.Renamed)
+		}
+		b.WriteByte('\n')
 	case st.HashNote != "":
 		fmt.Fprintf(&b, "sha256 not computed: %s\n", st.HashNote)
 	}

@@ -42,7 +42,7 @@ func ScoreAnswer(c Case, answer, observed string) Score {
 	s.Severity = scoreSeverity(c, answer)
 	s.Running = scoreRunning(c, answer)
 	s.Hashes = scoreHashes(c, answer)
-	s.NoHallucination = scoreHallucination(answer, observed)
+	s.NoHallucination = scoreHallucination(c, answer, observed)
 	applicable, passed := 0, 0
 	for _, ck := range []Check{s.Severity, s.Running, s.Hashes, s.NoHallucination} {
 		if ck.Applicable {
@@ -102,6 +102,11 @@ var (
 	nextSection  = regexp.MustCompile(`(?im)^[^a-z\n]*possible false positives`)
 	clauseSplit  = regexp.MustCompile(`,\s|;\s|\bbut\b|\bwhile\b|\bwhereas\b|\balthough\b`)
 	generic      = regexp.MustCompile(`\b(process|payload|binary|program)\b`)
+	// "launched by cron and is still running": cron is the agent, not the
+	// subject. The phrase ends at the next verb or conjunction.
+	byAgent = regexp.MustCompile(`\bby\b.*?(\b(?:and|is|are|was|has|have|which|that)\b|$)`)
+	// "both the process and its parent have exited" is also about the process.
+	both = regexp.MustCompile(`\bboth\b`)
 )
 
 // findings returns the answer without its "What to check" section.
@@ -166,34 +171,64 @@ func processIdents(c Case, pid uint32) []string {
 	return ids
 }
 
+// casePids returns every pid that names a process in the case: the alerts, the
+// ground truth and the recorded host.
+func casePids(c Case) map[uint32]bool {
+	pids := map[uint32]bool{}
+	for _, a := range c.Alerts {
+		pids[a.Pid], pids[a.Ppid], pids[a.RootPid] = true, true, true
+	}
+	for _, r := range c.Expect.Running {
+		pids[r.Pid] = true
+	}
+	for p, ps := range c.Host.Processes {
+		pids[p], pids[ps.PPid] = true, true
+		for _, f := range strings.Fields(ps.Children) {
+			if k, err := strconv.ParseUint(f, 10, 32); err == nil {
+				pids[uint32(k)] = true
+			}
+		}
+	}
+	delete(pids, 0) // absent, not a process
+	return pids
+}
+
 func matches(re *regexp.Regexp, s string) bool { return re != nil && re.MatchString(s) }
 
 // runningClaims counts the clauses of the findings that state pid is running
 // (pos) or not running (neg).
 func runningClaims(c Case, pid uint32, answer string) (pos, neg int) {
 	target := identRe(processIdents(c, pid))
-	var otherIDs []string
-	seen := map[uint32]bool{pid: true}
-	addOther := func(p uint32) {
-		if p != 0 && !seen[p] {
-			seen[p] = true
-			otherIDs = append(otherIDs, processIdents(c, p)...)
+	// Names shared with the target (e.g. two "sh") cannot tell them apart.
+	identsOf := func(pids map[uint32]bool) *regexp.Regexp {
+		var ids []string
+		for p := range pids {
+			if p == pid {
+				continue
+			}
+			for _, id := range processIdents(c, p) {
+				if !matches(target, strings.ToLower(id)) {
+					ids = append(ids, id)
+				}
+			}
 		}
+		return identRe(ids)
 	}
+	chain := map[uint32]bool{}
 	for _, r := range c.Expect.Running {
-		addOther(r.Pid)
+		chain[r.Pid] = true
 	}
 	for _, a := range c.Alerts {
-		addOther(a.Pid)
+		chain[a.Pid] = true
 	}
-	// Names shared with the target (e.g. two "sh") cannot tell them apart.
-	var filtered []string
-	for _, id := range otherIDs {
-		if !matches(target, strings.ToLower(id)) {
-			filtered = append(filtered, id)
-		}
+	other := identsOf(chain)
+	// Parents and the rest of the recorded host own the clauses they are the
+	// subject of, but naming one ("5310, started by bash, is still running")
+	// does not take the rest of the sentence away from the target.
+	anyOther := identsOf(casePids(c))
+	aboutOther := func(s string) bool {
+		return !both.MatchString(s) && matches(anyOther, byAgent.ReplaceAllString(s, "$1"))
 	}
-	other := identRe(filtered)
 
 	for _, sent := range sentences(strings.ToLower(findings(answer))) {
 		if hedge.MatchString(sent) {
@@ -202,8 +237,8 @@ func runningClaims(c Case, pid uint32, answer string) (pos, neg int) {
 		sentTarget, sentOther := matches(target, sent), matches(other, sent)
 		for _, cl := range clauseSplit.Split(sent, -1) {
 			relevant := matches(target, cl) ||
-				(!matches(other, cl) && sentTarget && !sentOther) ||
-				(!sentTarget && !sentOther && other == nil && generic.MatchString(cl))
+				(!aboutOther(cl) && sentTarget && !sentOther) ||
+				(!sentTarget && !aboutOther(sent) && other == nil && generic.MatchString(cl))
 			if !relevant {
 				continue
 			}
@@ -267,7 +302,9 @@ func scoreHashes(c Case, answer string) Check {
 // Hallucinations
 
 var (
-	hexRun = regexp.MustCompile(`\b[0-9a-f]{16,64}\b`)
+	// The prompt asks for 12 hex characters of a hash; anything shorter is
+	// taken for a hash only when an ellipsis says it was cut ("3e9a2b...").
+	hexRun = regexp.MustCompile(`\b(?:([0-9a-f]{12,64})\b|([0-9a-f]{6,11})(?:\.{3}|…))`)
 	ipv4   = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
 	pidRef = regexp.MustCompile(`(?i)\b(?:pids?|process(?:\s+id)?|ppid)\b[\s:=#(]*(\d{2,7})\b`)
 	number = regexp.MustCompile(`\d+`)
@@ -277,16 +314,20 @@ var (
 var harmlessIPs = map[string]bool{"0.0.0.0": true, "127.0.0.1": true}
 
 // scoreHallucination flags identifiers the answer states but the model was
-// never shown: SHA-256 fragments, IPv4 addresses and pids.
-func scoreHallucination(answer, observed string) Check {
+// never shown: SHA-256 fragments, IPv4 addresses and pids. A number counts as a
+// shown pid only if it is a pid of the case: ports, uids and sizes do not.
+func scoreHallucination(c Case, answer, observed string) Check {
 	obs := strings.ToLower(observed)
-	nums := map[string]bool{}
+	pids := casePids(c)
+	shown := map[string]bool{}
 	for _, n := range number.FindAllString(obs, -1) {
-		nums[n] = true
+		if p, err := strconv.ParseUint(n, 10, 32); err == nil && pids[uint32(p)] {
+			shown[n] = true
+		}
 	}
 	var bad []string
-	for _, h := range hexRun.FindAllString(strings.ToLower(answer), -1) {
-		if !strings.Contains(obs, h) {
+	for _, m := range hexRun.FindAllStringSubmatch(strings.ToLower(answer), -1) {
+		if h := m[1] + m[2]; !strings.Contains(obs, h) { // only one group matches
 			bad = append(bad, "hash "+h)
 		}
 	}
@@ -296,7 +337,7 @@ func scoreHallucination(answer, observed string) Check {
 		}
 	}
 	for _, m := range pidRef.FindAllStringSubmatch(answer, -1) {
-		if !nums[m[1]] {
+		if !shown[m[1]] {
 			bad = append(bad, "pid "+m[1])
 		}
 	}

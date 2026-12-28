@@ -158,6 +158,57 @@ Possible false positives: none.`
 	}
 }
 
+func TestRunningClaimsAboutParentsAreNotAboutTheTarget(t *testing.T) {
+	c := loadCase(t, "m03-revshell-exited")
+	pid := c.Expect.Running[0].Pid
+	parent := c.Alerts[0].Ppid
+	name := c.Host.Processes[parent].Name
+	if c.Expect.Running[0].Running || name == "" {
+		t.Fatalf("fixture changed: want an exited target with a recorded parent, got %+v", c.Expect)
+	}
+	right := fmt.Sprintf("What happened: process %d has exited, but %s (pid %d) is still running.\nSeverity: high", pid, name, parent)
+	if ck := scoreRunning(c, right); !ck.Pass {
+		t.Errorf("the parent's state is not the target's: %s", ck.Detail)
+	}
+	onlyParent := fmt.Sprintf("What happened: the parent process %s (pid %d) has exited.\nSeverity: high", name, parent)
+	if ck := scoreRunning(c, onlyParent); ck.Pass {
+		t.Errorf("a claim about the parent says nothing about the target: %s", ck.Detail)
+	}
+	for _, mentioned := range []string{
+		fmt.Sprintf("process %d, started by %s, connected out, and has exited.", pid, name),
+		fmt.Sprintf("process %d, a shell, was executed by %s (pid %d) and has exited.", pid, name, parent),
+		fmt.Sprintf("the process has exited and was launched by `%s` (pid %d).", name, parent),
+		fmt.Sprintf("this binary was launched by %s(%d) and has exited.", name, parent),
+		fmt.Sprintf("both the process and its parent process (pid %d) have since exited.", parent),
+	} {
+		if ck := scoreRunning(c, "What happened: "+mentioned+"\nSeverity: high"); !ck.Pass {
+			t.Errorf("naming the parent must not hide a claim about the target: %q: %s", mentioned, ck.Detail)
+		}
+	}
+}
+
+func TestHallucinationCheck(t *testing.T) {
+	c := loadCase(t, "m02-devshm-miner")
+	observed := "pid " + minerPid + " uid 1000 " + minerDest + " sha256 " + minerSHA256
+	for name, tc := range map[string]struct {
+		answer string
+		pass   bool
+	}{
+		"observed prefix":            {"SHA-256 " + minerSHA256[:12], true},
+		"invented 12-char prefix":    {"SHA-256 e3b0c44298fc", false},
+		"invented cut hash":          {"SHA-256 `3e9a2b...`", false},
+		"observed cut hash":          {"SHA-256 9e31db81…", true},
+		"short hex word, not a hash": {"commit 3e9a2b", true},
+		"observed pid":               {"pid " + minerPid, true},
+		"port used as pid":           {"process 3333 is running", false},
+		"uid used as pid":            {"pid 1000 is running", false},
+	} {
+		if ck := scoreHallucination(c, tc.answer, observed); ck.Pass != tc.pass {
+			t.Errorf("%s: pass=%v, want %v (%s)", name, ck.Pass, tc.pass, ck.Detail)
+		}
+	}
+}
+
 // fakeModel scripts an OpenAI-compatible endpoint: it asks for the given tool
 // calls one per round, answers reflection requests with a fixed note, then
 // gives the final answer.
@@ -253,6 +304,23 @@ func TestSummarize(t *testing.T) {
 	}
 }
 
+func TestSummarizeKeepsModelsApart(t *testing.T) {
+	rs := []Result{
+		{Config: "digest", Model: "7b", Case: "a", Label: "benign", Score: Score{Value: 0}},
+		{Config: "digest", Model: "14b", Case: "a", Label: "benign", Score: Score{Value: 1}},
+		{Config: "raw", Model: "7b", Case: "a", Label: "benign", Score: Score{Value: 1}},
+	}
+	out := Summarize(rs)
+	for _, want := range []string{"| digest (7b) | 7b | 1 |", "| digest (14b) | 14b | 1 |", "| raw | 7b | 1 |"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("summary without %q:\n%s", want, out)
+		}
+	}
+	if rs[0].Config != "digest" {
+		t.Error("the caller's results must not be changed")
+	}
+}
+
 const (
 	holdoutDir = "testdata/holdout"
 	absentPid  = 999999 // no recorded host has it
@@ -306,6 +374,15 @@ func TestValidateRejectsGroundTruthThatContradictsHost(t *testing.T) {
 	badHash.Expect.CiteHashes = []string{unrecordedSHA256}
 	if badHash.validate() == nil {
 		t.Error("a hash to cite that no recorded file has must be rejected")
+	}
+	huge := base
+	huge.Host.Files = map[string]RecordedFile{}
+	for p, f := range base.Host.Files {
+		f.Size = explain.DefaultMaxHash + 1
+		huge.Host.Files[p] = f
+	}
+	if huge.validate() == nil {
+		t.Error("a hash on a file the live host would not hash must be rejected")
 	}
 }
 

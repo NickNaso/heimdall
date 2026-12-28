@@ -82,7 +82,7 @@ func TestDigestProcessDeletedAndReparented(t *testing.T) {
 		t.Fatalf("unexpected digest: %v", m)
 	}
 	f := facts(m)
-	for _, want := range []string{"STILL RUNNING", "DELETED", "re-parented to init", `"systemd(1)"`} {
+	for _, want := range []string{"STILL RUNNING", "DELETED", "re-parented to init", "is not known", `"systemd(1)"`} {
 		if !strings.Contains(f, want) {
 			t.Errorf("facts without %q: %s", want, f)
 		}
@@ -100,7 +100,7 @@ func TestDigestFileHashVerdicts(t *testing.T) {
 	file := func(sum string) mapHost {
 		return mapHost{files: map[string]FileState{digestPath: {Kind: "file", Perm: 0o755, Size: 10, ModTime: time.Unix(0, 0), SHA256: sum}}}
 	}
-	known := KnownHashes{knownSum: "/usr/bin/nc.openbsd (netcat-openbsd)"}
+	known := KnownHashes{knownSum: {"/usr/bin/nc.openbsd (netcat-openbsd)"}}
 	for _, tc := range []struct {
 		name, sum string
 		known     KnownHashes
@@ -110,6 +110,7 @@ func TestDigestFileHashVerdicts(t *testing.T) {
 	}{
 		{"unknown", unknownSum, known, "no", false, "NOT in the known-good list"},
 		{"renamed known", knownSum, known, "yes", true, "renamed"},
+		{"one of several names", knownSum, KnownHashes{knownSum: {"/usr/bin/sh", "/usr/bin/kworkerd"}}, "yes", false, `MATCHES the known-good file "/usr/bin/kworkerd" (and 1 more`},
 		{"no list", unknownSum, nil, "not_checked", false, "cannot be judged"},
 	} {
 		m := runDigest(t, fileInfoTool{host: file(tc.sum), style: StyleDigest, known: tc.known}, `{"path":"`+digestPath+`"}`)
@@ -121,8 +122,70 @@ func TestDigestFileHashVerdicts(t *testing.T) {
 		}
 	}
 	m := runDigest(t, fileInfoTool{host: mapHost{}, style: StyleDigest}, `{"path":"`+digestPath+`"}`)
-	if m["exists"] != false || !strings.Contains(facts(m), "NO LONGER EXISTS") {
+	if m["exists"] != false || !strings.Contains(facts(m), "NO LONGER EXISTS") || !strings.Contains(facts(m), "is not known") {
 		t.Errorf("missing file: %v", m)
+	}
+}
+
+// The raw style must carry the same evidence as the digest, or comparing the
+// two would compare what the model knows, not how it is presented.
+func TestRawFileInfoReportsHashVerdict(t *testing.T) {
+	h := mapHost{files: map[string]FileState{digestPath: {Kind: "file", ModTime: time.Unix(0, 0), SHA256: knownSum}}}
+	for name, tc := range map[string]struct {
+		known KnownHashes
+		want  string
+	}{
+		"renamed":     {KnownHashes{knownSum: {"/usr/bin/sh"}}, `known_good=yes known_as="/usr/bin/sh" other_known_names=0 renamed=true`},
+		"same name":   {KnownHashes{knownSum: {"/usr/bin/sh", "/usr/bin/kworkerd"}}, `known_good=yes known_as="/usr/bin/kworkerd" other_known_names=1 renamed=false`},
+		"unknown":     {KnownHashes{unknownSum: {"/usr/bin/sh"}}, "known_good=no\n"},
+		"not checked": {nil, "known_good=not_checked\n"},
+	} {
+		out, err := runTool(t, fileInfoTool{host: h, style: StyleRaw, known: tc.known}, digestChainFixture(), `{"path":"`+digestPath+`"}`)
+		if err != nil || !strings.Contains(out, tc.want) {
+			t.Errorf("%s: want %q, got %q err=%v", name, tc.want, out, err)
+		}
+	}
+}
+
+func TestExitedProcessIsNotRunning(t *testing.T) {
+	for name, tc := range map[string]struct {
+		state   string
+		threads int
+		running bool
+	}{
+		"zombie":                           {"Z (zombie)", 1, false},
+		"dead":                             {"X (dead)", 0, false},
+		"sleeping":                         {"S (sleeping)", 1, true},
+		"main thread gone, others running": {"Z (zombie)", 3, true},
+	} {
+		h := mapHost{procs: map[uint32]ProcessState{digestPid: {PPid: digestParent, Name: "kworkerd", State: tc.state, Threads: tc.threads, Uid: "0"}}}
+		m := runDigest(t, processInfoTool{host: h, style: StyleDigest}, pidArgs(digestPid))
+		if m["still_running"] != tc.running || strings.Contains(facts(m), "STILL RUNNING") != tc.running {
+			t.Errorf("%s: digest says %v", name, m)
+		}
+		out, err := runTool(t, processInfoTool{host: h, style: StyleRaw}, digestChainFixture(), pidArgs(digestPid))
+		if err != nil || strings.Contains(out, "running=yes") != tc.running {
+			t.Errorf("%s: raw says %q err=%v", name, out, err)
+		}
+	}
+}
+
+func TestRootVerdictUsesEffectiveUid(t *testing.T) {
+	for name, tc := range map[string]struct {
+		uid, euid string
+		root      bool
+	}{
+		"setuid root":         {"1000", "0", true},
+		"dropped privileges":  {"0", "33", false},
+		"plain root":          {"0", "0", true},
+		"euid not recorded":   {"0", "", true},
+		"plain ordinary user": {"1000", "1000", false},
+	} {
+		h := mapHost{procs: map[uint32]ProcessState{digestPid: {Name: "x", State: "S (sleeping)", Uid: tc.uid, EUid: tc.euid}}}
+		m := runDigest(t, processInfoTool{host: h, style: StyleDigest}, pidArgs(digestPid))
+		if m["runs_as_root"] != tc.root || strings.Contains(facts(m), "runs as root") != tc.root {
+			t.Errorf("%s: got %v", name, m)
+		}
 	}
 }
 
@@ -140,8 +203,12 @@ func TestDigestChainClassifiesDestinations(t *testing.T) {
 
 func TestLoadKnownHashes(t *testing.T) {
 	k, err := LoadKnownHashes(strings.NewReader("# comment\n\n" + strings.ToUpper(knownSum) + " */usr/bin/nc.openbsd\n"))
-	if err != nil || k[knownSum] != "/usr/bin/nc.openbsd" {
+	if err != nil || len(k[knownSum]) != 1 || k[knownSum][0] != "/usr/bin/nc.openbsd" {
 		t.Fatalf("got %v err=%v", k, err)
+	}
+	k, err = LoadKnownHashes(strings.NewReader(knownSum + "  /usr/bin/dash\n" + knownSum + "  /usr/bin/sh\n"))
+	if err != nil || len(k[knownSum]) != 2 {
+		t.Fatalf("identical files must all be kept: got %v err=%v", k, err)
 	}
 	if _, err := LoadKnownHashes(strings.NewReader("abc /bin/x\n")); err == nil {
 		t.Fatal("a malformed hash must be an error")

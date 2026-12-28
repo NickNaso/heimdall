@@ -408,9 +408,9 @@ development, 6 held out for final verification) against a recorded host and scor
 answer on severity, running state, quoted hashes and hallucinated facts, with latency per
 run. With several runs per case the summary adds 95% confidence intervals, bootstrapped over
 cases, and a paired comparison between configurations. With `qwen2.5:7b` the digest output
-judges benign chains better than raw output (47% against 17%), but quotes hashes less often.
-`qwen2.5:14b` with the digest is the best configuration so far (mean score 0.82 against 0.67
-for the 7b with the same digest, hashes quoted in 85% of the runs, every malicious chain rated
+judges benign chains better than raw output (45% against 12%), but quotes hashes less often.
+`qwen2.5:14b` with the digest is the best configuration so far (mean score 0.85 against 0.66
+for the 7b with the same digest, hashes quoted in 84% of the runs, every malicious chain rated
 high or critical), at about 7 minutes per diagnosis on CPU instead of under 3.
 See [docs/benchmark.md](docs/benchmark.md) for the cases, the method and the results.
 

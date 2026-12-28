@@ -101,7 +101,11 @@ func (h RecordedHost) Known() explain.KnownHashes {
 	if h.KnownHashes == nil {
 		return nil
 	}
-	return explain.KnownHashes(h.KnownHashes)
+	known := make(explain.KnownHashes, len(h.KnownHashes))
+	for sum, label := range h.KnownHashes {
+		known[sum] = []string{label}
+	}
+	return known
 }
 
 // Chain rebuilds the chain the collector would have handed to the explainer.
@@ -139,15 +143,19 @@ func (c Case) validate() error {
 	// The ground truth must agree with the recorded host, or a typo would
 	// silently grade every model as wrong.
 	for _, r := range c.Expect.Running {
-		if _, recorded := c.Host.Processes[r.Pid]; recorded != r.Running {
+		if ps, recorded := c.Host.Processes[r.Pid]; (recorded && !ps.Exited()) != r.Running {
 			return fmt.Errorf("%s: expect.running says pid %d running=%t, but the recorded host disagrees", c.Name, r.Pid, r.Running)
 		}
 	}
 	hashes := map[string]bool{}
-	for _, f := range c.Host.Files {
-		if f.SHA256 != "" {
-			hashes[f.SHA256] = true
+	for p, f := range c.Host.Files {
+		if f.SHA256 == "" {
+			continue
 		}
+		if f.Size > explain.DefaultMaxHash {
+			return fmt.Errorf("%s: %s has a SHA-256, but the live host does not hash files over %d bytes: record a hash_note instead", c.Name, p, explain.DefaultMaxHash)
+		}
+		hashes[f.SHA256] = true
 	}
 	for _, h := range c.Expect.CiteHashes {
 		if !hashes[h] {

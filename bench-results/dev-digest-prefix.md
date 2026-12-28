@@ -1,12 +1,12 @@
 | config | model | runs | all checks pass | mean score | severity | running state | hash cited | no hallucination | mean latency | p50 / p90 | requests/run | tool calls/run | errors |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| digest-prefix | qwen2.5:7b | 72 | 14/72 | 0.67 | 46/71 (65%) | 50/71 (70%) | 17/59 (29%) | 71/71 (100%) | 160 s | 147 / 189 s | 2.0 | 2.2 | 1 |
+| digest-prefix | qwen2.5:7b | 69 | 13/69 | 0.66 | 43/68 (63%) | 48/68 (71%) | 15/56 (27%) | 68/68 (100%) | 159 s | 146 / 189 s | 2.0 | 2.2 | 1 |
 
 Severity by ground truth:
 
 | config | malicious | benign |
 |---|---|---|
-| digest-prefix | 33/36 | 13/36 |
+| digest-prefix | 33/36 | 10/33 |
 
 Per case (mean score; S severity, R running state, H hash, N no hallucination, lowercase = failed, - = not applicable, E = model error):
 
@@ -18,7 +18,6 @@ Per case (mean score; S severity, R running state, H hash, N no hallucination, l
 | b04-ci-runner-job | 0.75 SRhN SRhN SRhN |
 | b05-pip-build-env | 0.67 sRHN SRhN sRhN |
 | b06-go-run-devserver | 0.50 srHN SrHN srhN |
-| b07-terraform-provider | 0.83 SRHN SRhN SrHN |
 | b08-ollama-runner | 0.42 sRhN sRhN srhN |
 | b09-make-integration-test | 0.50 sRhN sRhN sRhN |
 | b10-rustup-init | 0.83 SRhN SRHN SRhN |
@@ -41,4 +40,4 @@ Confidence intervals (95%, bootstrap over cases; the runs of each case are avera
 
 | config | cases | runs/case | mean score | severity | severity, malicious | severity, benign | running state | hash cited | no hallucination |
 |---|---|---|---|---|---|---|---|---|---|
-| digest-prefix | 24 | 3.0 | 0.67 [0.61, 0.73] | 0.65 [0.46, 0.83] | 0.92 [0.75, 1.00] | 0.39 [0.14, 0.64] | 0.71 [0.57, 0.83] | 0.28 [0.17, 0.40] | 1.00, failure rate < 12% |
+| digest-prefix | 23 | 3.0 | 0.66 [0.60, 0.73] | 0.64 [0.45, 0.83] | 0.92 [0.75, 1.00] | 0.33 [0.09, 0.61] | 0.71 [0.58, 0.84] | 0.26 [0.14, 0.37] | 1.00, failure rate < 13% |

@@ -42,9 +42,30 @@ func percentile(sorted []float64, p float64) float64 {
 	return sorted[i]
 }
 
+// splitByModel makes the model part of the configuration name when one name was
+// used with several models (the default label does not mention the model), so
+// that their results are never pooled.
+func splitByModel(results []Result) []Result {
+	models := map[string]map[string]bool{}
+	for _, r := range results {
+		if models[r.Config] == nil {
+			models[r.Config] = map[string]bool{}
+		}
+		models[r.Config][r.Model] = true
+	}
+	out := append([]Result(nil), results...)
+	for i, r := range out {
+		if len(models[r.Config]) > 1 {
+			out[i].Config = fmt.Sprintf("%s (%s)", r.Config, r.Model)
+		}
+	}
+	return out
+}
+
 // Summarize renders the results as Markdown tables: one row per
 // configuration, then the score of every case under every configuration.
 func Summarize(results []Result) string {
+	results = splitByModel(results)
 	var order []string
 	stats := map[string]*configStats{}
 	cases := map[string]map[string][]Result{} // case -> config -> runs

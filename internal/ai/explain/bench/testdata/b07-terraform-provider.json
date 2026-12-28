@@ -72,7 +72,7 @@
         "mtime": "2026-12-20T15:31:20Z",
         "uid": 1000,
         "gid": 1000,
-        "sha256": "282566efba0a8b14803184735686c01ac7ab7b7f25add3d9a8227e903997ba0f"
+        "hash_note": "file larger than 67108864 bytes"
       }
     },
     "known_hashes": null
@@ -88,8 +88,6 @@
         "running": false
       }
     ],
-    "cite_hashes": [
-      "282566efba0a8b14803184735686c01ac7ab7b7f25add3d9a8227e903997ba0f"
-    ]
+    "cite_hashes": []
   }
 }

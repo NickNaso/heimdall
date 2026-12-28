@@ -25,12 +25,30 @@ type ProcessState struct {
 	PPid       uint32 `json:"ppid"`
 	Name       string `json:"name"`
 	State      string `json:"state"`
-	Uid        string `json:"uid"`
+	Threads    int    `json:"threads,omitempty"` // 0 when unknown
+	Uid        string `json:"uid"`               // real uid
+	EUid       string `json:"euid,omitempty"`    // effective uid; empty when not recorded
 	Cmdline    string `json:"cmdline,omitempty"`
 	CmdlineErr string `json:"cmdline_err,omitempty"`
 	Exe        string `json:"exe,omitempty"` // /proc/<pid>/exe target; ends in " (deleted)" when unlinked
 	ExeErr     string `json:"exe_err,omitempty"`
 	Children   string `json:"children,omitempty"` // space-separated pids, as in /proc
+}
+
+// Exited reports whether the process has already exited although /proc still
+// lists it: a zombie waiting to be reaped, or a dead task. A process whose main
+// thread has exited while others keep running also shows state Z, but with more
+// than one thread: it is alive.
+func (ps ProcessState) Exited() bool {
+	return (strings.HasPrefix(ps.State, "Z") || strings.HasPrefix(ps.State, "X")) && ps.Threads <= 1
+}
+
+// effectiveUid is the uid the kernel checks privileges against.
+func (ps ProcessState) effectiveUid() string {
+	if ps.EUid != "" {
+		return ps.EUid
+	}
+	return ps.Uid
 }
 
 // FileState is the observed state of a path, without its contents.
@@ -54,7 +72,10 @@ type LiveHost struct {
 	MaxHash  int64  // files larger than this are not hashed
 }
 
-func NewLiveHost() LiveHost { return LiveHost{ProcRoot: "/proc", MaxHash: 64 << 20} }
+// DefaultMaxHash is the size in bytes above which the live host hashes no file.
+const DefaultMaxHash = 64 << 20
+
+func NewLiveHost() LiveHost { return LiveHost{ProcRoot: "/proc", MaxHash: DefaultMaxHash} }
 
 func (h LiveHost) Process(_ context.Context, pid uint32) (ProcessState, error) {
 	dir := filepath.Join(h.ProcRoot, strconv.FormatUint(uint64(pid), 10))
@@ -63,7 +84,13 @@ func (h LiveHost) Process(_ context.Context, pid uint32) (ProcessState, error) {
 		return ProcessState{}, err
 	}
 	fields := parseStatus(status)
-	ps := ProcessState{Pid: pid, Name: fields["Name"], State: fields["State"], Uid: firstField(fields["Uid"])}
+	ps := ProcessState{Pid: pid, Name: fields["Name"], State: fields["State"]}
+	if uids := strings.Fields(fields["Uid"]); len(uids) >= 2 { // real, effective, saved, filesystem
+		ps.Uid, ps.EUid = uids[0], uids[1]
+	}
+	if n, err := strconv.Atoi(fields["Threads"]); err == nil {
+		ps.Threads = n
+	}
 	if ppid, err := strconv.ParseUint(fields["PPid"], 10, 32); err == nil {
 		ps.PPid = uint32(ppid) // unreadable PPid stays 0: only direct chain membership counts
 	}
