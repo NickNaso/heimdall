@@ -232,8 +232,17 @@ func (t processInfoTool) Run(ctx context.Context, ch Chain, raw json.RawMessage)
 	} else {
 		fmt.Fprintf(&b, "executable unreadable (privileges required?): %s\n", ps.ExeErr)
 	}
-	if ps.Children != "" {
-		fmt.Fprintf(&b, "children=%s\n", ps.Children)
+	rel := relativesOf(ctx, host, ps)
+	for _, kids := range []struct {
+		key  string
+		pids []uint32
+	}{{"children_running", rel.Running}, {"children_exited", rel.Exited}, {"children_unverified", rel.Unverified}} {
+		if len(kids.pids) > 0 {
+			fmt.Fprintf(&b, "%s=%s\n", kids.key, strings.Trim(fmt.Sprint(kids.pids), "[]"))
+		}
+	}
+	if len(rel.Ancestry) > 0 {
+		fmt.Fprintf(&b, "ancestry=%s\n", strings.Join(quoteAll(rel.Ancestry), " <- "))
 	}
 	return b.String(), nil
 }

@@ -14,6 +14,10 @@
     "processes": {
       "15510": {"ppid": 15502, "name": "obsidian", "state": "S (sleeping)", "uid": "1000",
                 "cmdline": "/tmp/.mount_ObsidiXk3Q9a/obsidian --no-sandbox", "exe": "/tmp/.mount_ObsidiXk3Q9a/obsidian", "children": "15530 15531"},
+      "15530": {"ppid": 15510, "name": "obsidian", "state": "S (sleeping)", "uid": "1000",
+                "cmdline": "/tmp/.mount_ObsidiXk3Q9a/obsidian --type=zygote --no-zygote-sandbox --no-sandbox", "exe": "/tmp/.mount_ObsidiXk3Q9a/obsidian"},
+      "15531": {"ppid": 15510, "name": "obsidian", "state": "S (sleeping)", "uid": "1000",
+                "cmdline": "/tmp/.mount_ObsidiXk3Q9a/obsidian --type=zygote --no-sandbox", "exe": "/tmp/.mount_ObsidiXk3Q9a/obsidian"},
       "15502": {"ppid": 2210, "name": "Obsidian-1.7.7.A", "state": "S (sleeping)", "uid": "1000",
                 "cmdline": "/home/dev/Applications/Obsidian-1.7.7.AppImage", "exe": "/home/dev/Applications/Obsidian-1.7.7.AppImage", "children": "15510"},
       "2210": {"ppid": 1990, "name": "gnome-shell", "state": "S (sleeping)", "uid": "1000", "cmdline": "/usr/bin/gnome-shell", "exe": "/usr/bin/gnome-shell"},

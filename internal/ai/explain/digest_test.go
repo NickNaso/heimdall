@@ -170,6 +170,44 @@ func TestExitedProcessIsNotRunning(t *testing.T) {
 	}
 }
 
+func TestRelativesAreVerifiedAndReportedInBothStyles(t *testing.T) {
+	h := mapHost{procs: map[uint32]ProcessState{
+		digestPid:    {PPid: digestParent, Name: "kworkerd", State: "S (sleeping)", Uid: "0", Children: "5001 5002 5003"},
+		digestParent: {PPid: 880, Name: "sh"},
+		880:          {PPid: 1, Name: "apache2"},
+		1:            {Name: "systemd"},
+		5001:         {PPid: digestPid, Name: "curl", State: "S (sleeping)", Threads: 1},
+		5002:         {PPid: digestPid, Name: "curl", State: "Z (zombie)", Threads: 1},
+		// 5003 exited between the two reads.
+	}}
+	f := facts(runDigest(t, processInfoTool{host: h, style: StyleDigest}, pidArgs(digestPid)))
+	for _, want := range []string{"1 running child process(es): [5001]", "2 child process(es) have already exited: [5002 5003]", `"sh(4100)" <- "apache2(880)" <- "systemd(1)"`} {
+		if !strings.Contains(f, want) {
+			t.Errorf("digest without %q: %s", want, f)
+		}
+	}
+	out, err := runTool(t, processInfoTool{host: h, style: StyleRaw}, digestChainFixture(), pidArgs(digestPid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"children_running=5001\n", "children_exited=5002 5003\n", `ancestry="sh(4100)" <- "apache2(880)" <- "systemd(1)"`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("raw without %q: %s", want, out)
+		}
+	}
+}
+
+func TestChildChecksAreBounded(t *testing.T) {
+	var kids []string
+	for i := range maxChildChecks + 3 {
+		kids = append(kids, itoa(uint32(6000+i)))
+	}
+	r := relativesOf(context.Background(), mapHost{}, ProcessState{Children: strings.Join(kids, " ")})
+	if len(r.Exited) != maxChildChecks || len(r.Unverified) != 3 {
+		t.Errorf("checked %d children, left %d", len(r.Exited), len(r.Unverified))
+	}
+}
+
 func TestRootVerdictUsesEffectiveUid(t *testing.T) {
 	for name, tc := range map[string]struct {
 		uid, euid string

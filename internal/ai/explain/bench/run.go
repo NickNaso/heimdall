@@ -97,6 +97,10 @@ func ValidateConfig(cfg Config) error {
 	if _, err := explain.ParseToolStyle(string(cfg.Style)); err != nil {
 		return err
 	}
-	_, err := explain.NewAgent(cfg.Agent, nil)
+	tools, err := explain.NewTools(cfg.Tools, explain.ToolOptions{Style: cfg.Style})
+	if err != nil {
+		return err
+	}
+	_, err = explain.NewAgent(cfg.Agent, tools)
 	return err
 }

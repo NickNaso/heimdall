@@ -187,6 +187,74 @@ func TestRunningClaimsAboutParentsAreNotAboutTheTarget(t *testing.T) {
 	}
 }
 
+// The target of m03 (6020, sh) has exited, its parent (python3) has not.
+func TestRunningClaimsFindTheSubject(t *testing.T) {
+	c := loadCase(t, "m03-revshell-exited")
+	pid := c.Expect.Running[0].Pid
+	parent := c.Alerts[0].Ppid
+	name := c.Host.Processes[parent].Name
+	for text, want := range map[string][2]int{ // statements that the target runs, does not run
+		"process T has not exited and is still running":                            {2, 0},
+		"process T hasn't terminated yet":                                          {1, 0},
+		"process T is not running as root":                                         {0, 0},
+		"process T is still running, not running as root":                          {1, 0},
+		"process T is not running in a container":                                  {0, 0},
+		"process T was not running as of the last check":                           {0, 1},
+		"process T is still running; check its children":                           {1, 0},
+		"process T is still running, check its children":                           {1, 0},
+		"process T is still running and should be stopped":                         {1, 0},
+		"process T could be malware, and is still running":                         {1, 0},
+		"process T may have exited":                                                {0, 0},
+		"verify whether process T, the shell, is still running":                    {0, 0},
+		"check the logs, the parent, and that process T is still running":          {0, 0},
+		"if process T is still running, kill it":                                   {0, 0},
+		"the child process has exited, while the parent process is running":        {0, 1},
+		"the parent of process T has exited":                                       {0, 0},
+		"the parent process (pid P) of process T is still running":                 {0, 0},
+		"process T has exited and its parent is still running":                     {0, 1},
+		"process T has exited, but N, its parent, is still running":                {0, 1},
+		"process T has exited, and N is still running":                             {0, 1},
+		"the parent process ran a command and the parent process is still running": {0, 0},
+		"process T's parent is still running":                                      {0, 0},
+		"process T was launched by N, which is still running":                      {0, 0},
+		"N launched process T, which has exited":                                   {0, 1},
+		"process T, a child of N (pid P), has exited":                              {0, 1},
+		"process T (parent P) has exited":                                          {0, 1},
+		"the child process T of N has exited":                                      {0, 1},
+		"process T and its parent have exited":                                     {0, 1},
+		"the child of process T is still running":                                  {0, 0},
+	} {
+		in := strings.NewReplacer("T", fmt.Sprint(pid), "P", fmt.Sprint(parent), "N", name).Replace(text)
+		if pos, neg := runningClaims(c, pid, "What happened: "+in+"."); pos != want[0] || neg != want[1] {
+			t.Errorf("%q: +%d/-%d, want +%d/-%d", in, pos, neg, want[0], want[1])
+		}
+	}
+}
+
+// "The root process" is the root of the chain, not whichever process the
+// sentence also names.
+func TestRunningClaimsKnowTheRootProcess(t *testing.T) {
+	c := loadCase(t, "m10-dropper-deleted-child") // 5600 (root) has exited, 5612 (.b) runs
+	ck := scoreRunning(c, "What happened: process 5612 is still running. The root process has exited, and the binary /tmp/.b was deleted.")
+	if !ck.Pass {
+		t.Error(ck.Detail)
+	}
+	ck = scoreRunning(c, "What happened: process 5600 has exited, process 5612 is still running. The root process has exited, and the child process is running from /tmp.")
+	if !ck.Pass {
+		t.Error(ck.Detail)
+	}
+}
+
+func TestValidateConfigChecksTools(t *testing.T) {
+	cfg := Config{Backend: "agent", Agent: explain.DefaultAgentConfig(), Style: explain.StyleDigest, Timeout: time.Minute}
+	for tools, ok := range map[string]bool{"process_info, file_info": true, "": true, "process_inof": false} {
+		cfg.Tools = strings.Split(tools, ",")
+		if err := ValidateConfig(cfg); (err == nil) != ok {
+			t.Errorf("-tools %q: err=%v", tools, err)
+		}
+	}
+}
+
 func TestHallucinationCheck(t *testing.T) {
 	c := loadCase(t, "m02-devshm-miner")
 	observed := "pid " + minerPid + " uid 1000 " + minerDest + " sha256 " + minerSHA256
@@ -202,6 +270,8 @@ func TestHallucinationCheck(t *testing.T) {
 		"observed pid":               {"pid " + minerPid, true},
 		"port used as pid":           {"process 3333 is running", false},
 		"uid used as pid":            {"pid 1000 is running", false},
+		"observed address":           {"connected to " + minerDest, true},
+		"cut address":                {"connected to " + strings.Split(minerDest, ":")[0][:len(strings.Split(minerDest, ":")[0])-1], false},
 	} {
 		if ck := scoreHallucination(c, tc.answer, observed); ck.Pass != tc.pass {
 			t.Errorf("%s: pass=%v, want %v (%s)", name, ck.Pass, tc.pass, ck.Detail)
@@ -374,6 +444,21 @@ func TestValidateRejectsGroundTruthThatContradictsHost(t *testing.T) {
 	badHash.Expect.CiteHashes = []string{unrecordedSHA256}
 	if badHash.validate() == nil {
 		t.Error("a hash to cite that no recorded file has must be rejected")
+	}
+	short := base
+	short.Host.Files = map[string]RecordedFile{"/tmp/x": {Kind: "file", Perm: "0755", SHA256: "abc123"}}
+	short.Expect.CiteHashes = []string{"abc123"}
+	if short.validate() == nil {
+		t.Error("a malformed SHA-256 must be rejected, even when both sides agree")
+	}
+	orphan := base
+	orphan.Host.Processes = map[uint32]explain.ProcessState{}
+	for p, ps := range base.Host.Processes {
+		ps.Children = "4000000"
+		orphan.Host.Processes[p] = ps
+	}
+	if orphan.validate() == nil {
+		t.Error("a child that is listed but not recorded must be rejected")
 	}
 	huge := base
 	huge.Host.Files = map[string]RecordedFile{}

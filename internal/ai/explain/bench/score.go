@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -94,19 +95,34 @@ func scoreSeverity(c Case, answer string) Check {
 var (
 	negRunning = regexp.MustCompile(`no longer (running|active|alive)|not (currently )?running|isn't running|is not running|are not running|has (already )?exited|have exited|\bexited\b|has terminated|was terminated|\bterminated\b|has ended|is gone|has died|is dead|still_running"?:\s*false|running=no`)
 	posRunning = regexp.MustCompile(`still running|still active|still alive|\bis running\b|\bare running\b|currently running|remains? running|remains? active|\bis active\b|running=yes|still_running"?:\s*true`)
-	// Sentences that only suggest a check ("verify whether it is still
-	// running") are not claims.
-	hedge = regexp.MustCompile(`\b(whether|if|check|checking|verify|ensure|confirm|determine|investigate|might|may|could|possibly|recommend|should)\b`)
+	// "has not exited" says it is running; "not running as root" (or in a
+	// container, or from /tmp) says nothing about it.
+	notExited    = regexp.MustCompile(`\b(?:(?:has|have|is|was)(?:n't| not| never)(?: yet| been| already)*|not yet) (?:exited|terminated|ended|died|gone|dead)\b`)
+	notRunningAs = regexp.MustCompile(`(?:no longer|\bnot(?: currently)?|n't) running (?:as (?:[^o\s]|o[^f\s])|with |under |from |(?:in|inside|on) (?:an? |the )?(?:\w+ )?(?:container|sandbox|namespace|directory)\b)`)
+	// A clause that only suggests a check ("verify whether it is still
+	// running") or a possibility ("may have exited") is not a claim. The hedge
+	// comes before the state: "is still running and should be stopped" is one.
+	// A question also covers the rest of its list, a possibility does not.
+	question    = regexp.MustCompile(`\b(whether|if|check|checking|verify|ensure|confirm|determine|investigate)\b`)
+	possibility = regexp.MustCompile(`\b(might|may|could|possibly|recommend|should)\b`)
 	// What-to-check sections are suggestions, not findings: they are skipped.
 	checkSection = regexp.MustCompile(`(?im)^[^a-z\n]*what to check`)
 	nextSection  = regexp.MustCompile(`(?im)^[^a-z\n]*possible false positives`)
-	clauseSplit  = regexp.MustCompile(`,\s|;\s|\bbut\b|\bwhile\b|\bwhereas\b|\balthough\b`)
+	segmentSplit = regexp.MustCompile(`;\s|\bbut\b|\bwhile\b|\bwhereas\b|\balthough\b`)
+	clauseSplit  = regexp.MustCompile(`,\s`)
 	generic      = regexp.MustCompile(`\b(process|payload|binary|program)\b`)
 	// "launched by cron and is still running": cron is the agent, not the
 	// subject. The phrase ends at the next verb or conjunction.
 	byAgent = regexp.MustCompile(`\bby\b.*?(\b(?:and|is|are|was|has|have|which|that)\b|$)`)
 	// "both the process and its parent have exited" is also about the process.
-	both = regexp.MustCompile(`\bboth\b`)
+	both = regexp.MustCompile(`\bboth\b|\w\W*\sand (?:its|their) (?:grand)?(?:parent|child|children)\b`)
+	// Words that name a process by its relation to another one.
+	relative     = regexp.MustCompile(`\b(?:grand)?(parent|child|children)\b`)
+	possessive   = regexp.MustCompile(`['’]s\s+(?:\w+\s+)?$`)
+	itsRelative  = regexp.MustCompile(`\b(?:its|their|whose)\s+(?:\w+\s+)?$`)
+	ofPhrase     = regexp.MustCompile("^(?:\\s+process(?:es)?)?(?:\\s*\\([^)]*\\))?\\s+of\\s+((?:(?:the|this|that|process|pid|payload|binary|program|malicious|suspicious)\\s+|[`\"'*(])*)")
+	continuation = regexp.MustCompile(`^[\s\W]*(?:(?:and|then|now|also|it|has|have|had|is|are|was|currently|since|already|later|which|who)\b[\s\W]*)*$`)
+	whichClause  = regexp.MustCompile(`^\s*(?:and )?(?:which|who)\b`)
 )
 
 // findings returns the answer without its "What to check" section.
@@ -151,7 +167,8 @@ func identRe(ids []string) *regexp.Regexp {
 }
 
 // processIdents returns the words that name pid in a diagnosis: its pid, its
-// name and the base name of its executable, as recorded in the case.
+// name and the base name of its executable, as recorded in the case, and its
+// role when it is the root of the chain.
 func processIdents(c Case, pid uint32) []string {
 	ids := []string{strconv.FormatUint(uint64(pid), 10)}
 	if ps, ok := c.Host.Processes[pid]; ok {
@@ -167,6 +184,9 @@ func processIdents(c Case, pid uint32) []string {
 				ids = append(ids, path.Base(a.Path))
 			}
 		}
+	}
+	if pid == c.Chain().ID {
+		ids = append(ids, "the root process") // of the chain, as the tools call it
 	}
 	return ids
 }
@@ -195,10 +215,53 @@ func casePids(c Case) map[uint32]bool {
 
 func matches(re *regexp.Regexp, s string) bool { return re != nil && re.MatchString(s) }
 
-// runningClaims counts the clauses of the findings that state pid is running
-// (pos) or not running (neg).
-func runningClaims(c Case, pid uint32, answer string) (pos, neg int) {
-	target := identRe(processIdents(c, pid))
+// stateClaim is a phrase that says a process is running or not.
+type stateClaim struct {
+	start, end int
+	running    bool
+}
+
+// stateClaims returns the state phrases of a clause in order. Where a positive
+// and a negative one overlap, the negative one is meant.
+func stateClaims(cl string) []stateClaim {
+	var out []stateClaim
+	for _, m := range negRunning.FindAllStringIndex(cl, -1) {
+		out = append(out, stateClaim{m[0], m[1], false})
+	}
+	negatives := out
+	for _, m := range posRunning.FindAllStringIndex(cl, -1) {
+		overlaps := false
+		for _, n := range negatives {
+			overlaps = overlaps || m[0] < n.end && n.start < m[1]
+		}
+		if !overlaps {
+			out = append(out, stateClaim{m[0], m[1], true})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].start < out[j].start })
+	return out
+}
+
+// subject tells whose state a clause is about.
+type subject int
+
+const (
+	unnamed subject = iota // no process named: "it", "the process"
+	target                 // the process being scored
+	another                // some other process
+)
+
+// subjects attributes the clauses of a diagnosis to one process of a case.
+type subjects struct {
+	target   *regexp.Regexp // identifiers of the process being scored
+	chain    *regexp.Regexp // of the other alerted or expected processes
+	others   *regexp.Regexp // of every other process of the case
+	isParent bool           // the target launched another process of the chain
+	isRoot   bool           // the target is the root of the chain
+}
+
+func newSubjects(c Case, pid uint32) subjects {
+	s := subjects{target: identRe(processIdents(c, pid)), isRoot: pid == c.Chain().ID}
 	// Names shared with the target (e.g. two "sh") cannot tell them apart.
 	identsOf := func(pids map[uint32]bool) *regexp.Regexp {
 		var ids []string
@@ -207,7 +270,7 @@ func runningClaims(c Case, pid uint32, answer string) (pos, neg int) {
 				continue
 			}
 			for _, id := range processIdents(c, p) {
-				if !matches(target, strings.ToLower(id)) {
+				if !matches(s.target, strings.ToLower(id)) {
 					ids = append(ids, id)
 				}
 			}
@@ -220,37 +283,161 @@ func runningClaims(c Case, pid uint32, answer string) (pos, neg int) {
 	}
 	for _, a := range c.Alerts {
 		chain[a.Pid] = true
+		s.isParent = s.isParent || a.Ppid == pid && a.Pid != pid
 	}
-	other := identsOf(chain)
-	// Parents and the rest of the recorded host own the clauses they are the
-	// subject of, but naming one ("5310, started by bash, is still running")
-	// does not take the rest of the sentence away from the target.
-	anyOther := identsOf(casePids(c))
-	aboutOther := func(s string) bool {
-		return !both.MatchString(s) && matches(anyOther, byAgent.ReplaceAllString(s, "$1"))
-	}
+	s.chain, s.others = identsOf(chain), identsOf(casePids(c))
+	return s
+}
 
-	for _, sent := range sentences(strings.ToLower(findings(answer))) {
-		if hedge.MatchString(sent) {
+// of returns the subject named in text. Parents and the rest of the recorded
+// host own the text they are the subject of, but naming one ("5310, started by
+// bash, is still running") does not take it away from the target.
+func (s subjects) of(text string) subject {
+	joint := both.MatchString(text)
+	switch {
+	case !joint && s.isRelative(text):
+		return another
+	case matches(s.target, text):
+		return target
+	case !joint && matches(s.others, byAgent.ReplaceAllString(text, "$1")):
+		return another
+	}
+	return unnamed
+}
+
+// isRelative reports whether text is about a parent or child of the target:
+// "the parent of process 6020", "its parent", "the parent process". It is not
+// when the relative is the target itself ("the parent process 6020") or the
+// target came first ("process 6020 (parent 5290)").
+func (s subjects) isRelative(text string) bool {
+	m := relative.FindStringSubmatchIndex(text)
+	if m == nil {
+		return false
+	}
+	before, after, parent := text[:m[0]], text[m[1]:], text[m[2]:m[3]] == "parent"
+	if possessive.MatchString(before) {
+		return true
+	}
+	if of := ofPhrase.FindStringSubmatchIndex(after); of != nil {
+		if loc := s.target.FindStringIndex(" " + after[of[1]:]); loc != nil && loc[0] == 0 {
+			return true
+		}
+		if generic.MatchString(after[of[2]:of[3]]) && !matches(s.target, after) {
+			return true
+		}
+	}
+	switch {
+	case matches(s.target, before), matches(s.target, after):
+		return false
+	case itsRelative.MatchString(before):
+		return true
+	}
+	// Bare "the parent process", "the child process": the target is the child
+	// of its launcher, unless it launched another process of the chain itself.
+	if parent {
+		return !s.isParent && !generic.MatchString(before)
+	}
+	return s.isParent && s.isRoot
+}
+
+// lastNamed returns the process named last in text: the one a following
+// "which is still running" refers to.
+func (s subjects) lastNamed(text string) subject {
+	last, who := -1, unnamed
+	for subj, re := range map[subject]*regexp.Regexp{target: s.target, another: s.others} {
+		if re == nil {
 			continue
 		}
-		sentTarget, sentOther := matches(target, sent), matches(other, sent)
-		for _, cl := range clauseSplit.Split(sent, -1) {
-			relevant := matches(target, cl) ||
-				(!aboutOther(cl) && sentTarget && !sentOther) ||
-				(!sentTarget && !aboutOther(sent) && other == nil && generic.MatchString(cl))
-			if !relevant {
-				continue
-			}
-			switch {
-			case negRunning.MatchString(cl):
-				neg++
-			case posRunning.MatchString(cl):
+		if all := re.FindAllStringIndex(text, -1); len(all) > 0 && all[len(all)-1][0] > last {
+			last, who = all[len(all)-1][0], subj
+		}
+	}
+	return who
+}
+
+// runningClaims counts the statements of the findings that say pid is running
+// (pos) or not running (neg).
+func runningClaims(c Case, pid uint32, answer string) (pos, neg int) {
+	s := newSubjects(c, pid)
+	for _, sent := range sentences(strings.ToLower(findings(answer))) {
+		sent = notExited.ReplaceAllString(sent, "is still running")
+		sent = notRunningAs.ReplaceAllString(sent, " ")
+		for _, running := range s.claims(sent) {
+			if running {
 				pos++
+			} else {
+				neg++
 			}
 		}
 	}
 	return pos, neg
+}
+
+// claims returns the states that a sentence gives to the target.
+func (s subjects) claims(sent string) []bool {
+	var out []bool
+	// Without another process of the chain to confuse it with, "the process"
+	// is the target; otherwise only if the sentence names the target alone.
+	sentTarget := matches(s.target, sent)
+	onlyTarget := sentTarget && !matches(s.chain, sent)
+	alone := !sentTarget && s.chain == nil
+
+	// current is the subject that a clause without one goes on talking about
+	// ("5310, a child of bash, is still running").
+	current, asked := unnamed, false
+	for _, seg := range segmentSplit.Split(sent, -1) {
+		opening, segAsked, prev := true, false, ""
+		for _, cl := range clauseSplit.Split(seg, -1) {
+			if strings.HasPrefix(strings.TrimSpace(cl), "and ") {
+				opening = true
+			}
+			states := stateClaims(cl)
+			from := 0
+			for i, st := range states {
+				head, tailEnd := cl[from:st.start], len(cl)
+				if i+1 < len(states) {
+					tailEnd = states[i+1].start
+				}
+				goesOn := continuation.MatchString(head)
+				if !segAsked && !goesOn {
+					asked = false
+				}
+				if question.MatchString(head) {
+					segAsked, asked = true, true
+				}
+				subj := s.of(head)
+				if subj != unnamed && (opening || i > 0) {
+					current, opening = subj, false
+				}
+				if subj == unnamed && whichClause.MatchString(head) {
+					subj = s.lastNamed(prev)
+				}
+				if subj == unnamed && goesOn {
+					subj = current
+				}
+				if subj == unnamed {
+					subj = s.of(cl[from:tailEnd])
+				}
+				if subj == unnamed && (onlyTarget || alone && (generic.MatchString(cl) || goesOn && generic.MatchString(seg))) {
+					subj = target
+				}
+				if subj == target && !asked && !possibility.MatchString(head) {
+					out = append(out, st.running)
+				}
+				from = st.end
+			}
+			if len(states) == 0 {
+				if subj := s.of(cl); subj != unnamed && opening {
+					current, opening = subj, false
+				}
+			}
+			if question.MatchString(cl[from:]) {
+				segAsked, asked = true, true
+			}
+			prev = cl
+		}
+	}
+	return out
 }
 
 func scoreRunning(c Case, answer string) Check {
@@ -325,6 +512,10 @@ func scoreHallucination(c Case, answer, observed string) Check {
 			shown[n] = true
 		}
 	}
+	ips := map[string]bool{}
+	for _, ip := range ipv4.FindAllString(obs, -1) {
+		ips[ip] = true
+	}
 	var bad []string
 	for _, m := range hexRun.FindAllStringSubmatch(strings.ToLower(answer), -1) {
 		if h := m[1] + m[2]; !strings.Contains(obs, h) { // only one group matches
@@ -332,7 +523,7 @@ func scoreHallucination(c Case, answer, observed string) Check {
 		}
 	}
 	for _, ip := range ipv4.FindAllString(answer, -1) {
-		if !harmlessIPs[ip] && !strings.Contains(obs, ip) {
+		if !harmlessIPs[ip] && !ips[ip] {
 			bad = append(bad, "ip "+ip)
 		}
 	}

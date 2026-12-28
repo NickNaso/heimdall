@@ -12,8 +12,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/NickNaso/heimdall/internal/ai/explain"
@@ -124,6 +126,8 @@ func (c Case) Chain() explain.Chain {
 	return ch
 }
 
+var validSHA256 = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
 func (c Case) validate() error {
 	switch {
 	case c.Name == "":
@@ -147,10 +151,29 @@ func (c Case) validate() error {
 			return fmt.Errorf("%s: expect.running says pid %d running=%t, but the recorded host disagrees", c.Name, r.Pid, r.Running)
 		}
 	}
+	for pid, ps := range c.Host.Processes {
+		for _, f := range strings.Fields(ps.Children) {
+			k, err := strconv.ParseUint(f, 10, 32)
+			if err != nil {
+				return fmt.Errorf("%s: process %d: child %q: %w", c.Name, pid, f, err)
+			}
+			if _, recorded := c.Host.Processes[uint32(k)]; !recorded {
+				return fmt.Errorf("%s: process %d lists child %d, which is not recorded: the tools would report it as exited", c.Name, pid, k)
+			}
+		}
+	}
+	for sum := range c.Host.KnownHashes {
+		if !validSHA256.MatchString(sum) {
+			return fmt.Errorf("%s: known_hashes: %q is not a lowercase SHA-256", c.Name, sum)
+		}
+	}
 	hashes := map[string]bool{}
 	for p, f := range c.Host.Files {
 		if f.SHA256 == "" {
 			continue
+		}
+		if !validSHA256.MatchString(f.SHA256) {
+			return fmt.Errorf("%s: %s: %q is not a lowercase SHA-256", c.Name, p, f.SHA256)
 		}
 		if f.Size > explain.DefaultMaxHash {
 			return fmt.Errorf("%s: %s has a SHA-256, but the live host does not hash files over %d bytes: record a hash_note instead", c.Name, p, explain.DefaultMaxHash)

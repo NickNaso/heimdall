@@ -221,7 +221,9 @@ type processDigest struct {
 	ExecutableDeleted       bool     `json:"executable_deleted"`
 	ExecutableInVolatileDir bool     `json:"executable_in_volatile_dir"`
 	ReparentedToInit        bool     `json:"reparented_to_init"`
-	Children                []uint32 `json:"children"`
+	Children                []uint32 `json:"children"` // verified running
+	ChildrenExited          []uint32 `json:"children_exited,omitempty"`
+	ChildrenUnverified      []uint32 `json:"children_unverified,omitempty"`
 	Ancestry                []string `json:"ancestry"` // "name(pid)", parent first
 }
 
@@ -276,39 +278,71 @@ func alertedPpid(ch Chain, pid uint32) uint32 {
 	return 0
 }
 
-func digestProcess(ctx context.Context, host Host, ch Chain, ps ProcessState) (string, error) {
-	role := roleOf(ch, ps.Pid)
-	exe, deleted := strings.CutSuffix(ps.Exe, " (deleted)")
-	d := processDigest{
-		Tool: "process_info", Pid: ps.Pid, Role: role, StillRunning: true,
-		Name: ps.Name, State: ps.State, Uid: ps.Uid, EffectiveUid: ps.effectiveUid(), RunsAsRoot: ps.effectiveUid() == "0",
-		Command: ps.Cmdline, Executable: exe, ExecutableDeleted: deleted && exe != "",
-		ExecutableInVolatileDir: alert.VolatilePath(exe),
-		Children:                []uint32{}, Ancestry: []string{},
-	}
-	for _, f := range strings.Fields(ps.Children) {
-		if c, err := strconv.ParseUint(f, 10, 32); err == nil {
-			d.Children = append(d.Children, uint32(c))
+// maxChildChecks bounds the /proc reads spent on the children of a process.
+const maxChildChecks = 32
+
+// relatives are the processes around the one the model asked about. They are
+// derived, not chosen by the model: only pids, states and the names of the
+// parents, read-only, bounded. Both output styles report them.
+type relatives struct {
+	Running, Exited, Unverified []uint32 // children
+	Ancestry                    []string // "name(pid)", parent first
+}
+
+func relativesOf(ctx context.Context, host Host, ps ProcessState) relatives {
+	r := relatives{Running: []uint32{}, Ancestry: []string{}}
+	for i, f := range strings.Fields(ps.Children) {
+		n, err := strconv.ParseUint(f, 10, 32)
+		if err != nil {
+			continue
+		}
+		pid := uint32(n)
+		if i >= maxChildChecks {
+			r.Unverified = append(r.Unverified, pid)
+			continue
+		}
+		// /proc lists zombies among the children, and a child can exit
+		// between the two reads.
+		child, err := host.Process(ctx, pid)
+		switch {
+		case isNotExist(err), err == nil && child.Exited():
+			r.Exited = append(r.Exited, pid)
+		case err != nil:
+			r.Unverified = append(r.Unverified, pid)
+		default:
+			r.Running = append(r.Running, pid)
 		}
 	}
-	if before := alertedPpid(ch, ps.Pid); ps.PPid == 1 && before > 1 {
-		d.ReparentedToInit = true
-	}
-	// The ancestry is derived, not chosen by the model: only names and pids
-	// of the parents, read-only, bounded.
 	for p, n := ps.PPid, 0; p != 0 && n < maxAncestry; n++ {
 		anc, err := host.Process(ctx, p)
 		if err != nil {
-			d.Ancestry = append(d.Ancestry, fmt.Sprintf("?(%d)", p))
+			r.Ancestry = append(r.Ancestry, fmt.Sprintf("?(%d)", p))
 			break
 		}
-		d.Ancestry = append(d.Ancestry, fmt.Sprintf("%s(%d)", anc.Name, p))
+		r.Ancestry = append(r.Ancestry, fmt.Sprintf("%s(%d)", anc.Name, p))
 		if p == 1 {
 			break
 		}
 		p = anc.PPid
 	}
+	return r
+}
 
+func digestProcess(ctx context.Context, host Host, ch Chain, ps ProcessState) (string, error) {
+	role := roleOf(ch, ps.Pid)
+	exe, deleted := strings.CutSuffix(ps.Exe, " (deleted)")
+	rel := relativesOf(ctx, host, ps)
+	d := processDigest{
+		Tool: "process_info", Pid: ps.Pid, Role: role, StillRunning: true,
+		Name: ps.Name, State: ps.State, Uid: ps.Uid, EffectiveUid: ps.effectiveUid(), RunsAsRoot: ps.effectiveUid() == "0",
+		Command: ps.Cmdline, Executable: exe, ExecutableDeleted: deleted && exe != "",
+		ExecutableInVolatileDir: alert.VolatilePath(exe),
+		Children:                rel.Running, ChildrenExited: rel.Exited, ChildrenUnverified: rel.Unverified,
+		Ancestry: rel.Ancestry,
+	}
+	if before := alertedPpid(ch, ps.Pid); ps.PPid == 1 && before > 1 {
+		d.ReparentedToInit = true
+	}
 	f := []string{fmt.Sprintf("process %d (%s) is STILL RUNNING as %q with uid %s", ps.Pid, strings.ReplaceAll(role, "_", " "), ps.Name, ps.Uid)}
 	switch {
 	case d.RunsAsRoot && ps.Uid != "0":
@@ -329,6 +363,12 @@ func digestProcess(ctx context.Context, host Host, ch Chain, ps ProcessState) (s
 	}
 	if len(d.Children) > 0 {
 		f = append(f, fmt.Sprintf("it has %d running child process(es): %v", len(d.Children), d.Children))
+	}
+	if len(d.ChildrenExited) > 0 {
+		f = append(f, fmt.Sprintf("%d child process(es) have already exited: %v", len(d.ChildrenExited), d.ChildrenExited))
+	}
+	if len(d.ChildrenUnverified) > 0 {
+		f = append(f, fmt.Sprintf("%d more child process(es) are listed, their state was not verified: %v", len(d.ChildrenUnverified), d.ChildrenUnverified))
 	}
 	if len(d.Ancestry) > 0 {
 		f = append(f, "launched by: "+strings.Join(quoteAll(d.Ancestry), " <- "))

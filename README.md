@@ -369,7 +369,7 @@ dependencies, and every limit is explicit.
 | Tool | Returns | Scope |
 |---|---|---|
 | `chain_alerts` | The chain's full alerts | No I/O |
-| `process_info` | Whether the process is alive, name, uid, command line, executable, children (from `/proc`) | Only processes in the chain and direct children of chain members; never the other children of the root's parent |
+| `process_info` | Whether the process is alive, name, uid, command line, executable, children with their state, ancestry (from `/proc`) | Only processes in the chain and direct children of chain members; never the other children of the root's parent |
 | `file_info` | Type, permissions, owner, size, mtime, SHA-256 | Only paths named in the chain; never file contents; symlinks are not followed; hashes up to 64 MiB |
 
 ```bash
@@ -409,7 +409,7 @@ answer on severity, running state, quoted hashes and hallucinated facts, with la
 run. With several runs per case the summary adds 95% confidence intervals, bootstrapped over
 cases, and a paired comparison between configurations. With `qwen2.5:7b` the digest output
 judges benign chains better than raw output (45% against 12%), but quotes hashes less often.
-`qwen2.5:14b` with the digest is the best configuration so far (mean score 0.85 against 0.66
+`qwen2.5:14b` with the digest is the best configuration so far (mean score 0.86 against 0.68
 for the 7b with the same digest, hashes quoted in 84% of the runs, every malicious chain rated
 high or critical), at about 7 minutes per diagnosis on CPU instead of under 3.
 See [docs/benchmark.md](docs/benchmark.md) for the cases, the method and the results.

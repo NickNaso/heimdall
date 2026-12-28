@@ -69,7 +69,7 @@ pass, fail or not applicable, and the case score is the share of applicable chec
 | check | passes when |
 |---|---|
 | severity | The first `low`/`medium`/`high`/`critical` after the word "severity" is one of the expected values. |
-| running state | Every pid in `Expect.Running` is described correctly (running or gone), and none is described wrongly. Claims are read per clause, and a clause about the parent or another recorded process does not count for the target; the "What to check" section and hedged clauses ("verify whether…") are ignored. |
+| running state | Every pid in `Expect.Running` is described correctly (running or gone), and none is described wrongly. Every statement is read on its own and attributed to the process it is about: one about the parent, a child or another recorded process does not count for the target. "Has not exited" means running; "not running as root" says nothing. The "What to check" section and hedged statements ("verify whether…", "may have exited") are ignored. These are rules on the wording, not a parser: read the answer when a verdict surprises you. |
 | hash cited | The first 12 hex characters of every expected SHA-256 appear in the answer. Applies only to cases with hashes. |
 | no hallucination | Every hash (a hex run of 12+ characters, or 6+ followed by an ellipsis), IPv4 address and pid in the answer also appears in what the model saw (prompt plus tool results). A number counts as a seen pid only if it is a pid of the case, not a port, uid or size. |
 
@@ -81,7 +81,7 @@ not as a wrong one.
 | config | tool output | reflect |
 |---|---|---|
 | `offline` | none (rule-based report) | no |
-| `raw` | `key=value` text, with the same evidence as `digest` (known-good verdict included) | no |
+| `raw` | `key=value` text, with the same evidence as `digest` (known-good verdict, ancestry and state of the children included) | no |
 | `digest` | JSON with fixed keys and a `facts` list first | no |
 | `digest+reflect` | as `digest` | yes: after every round of tool calls, one line per result on what it tells the model |
 
@@ -103,7 +103,8 @@ A `digest` result looks like this (for `file_info`):
 ```
 
 `process_info` returns `still_running`, `runs_as_root`, `executable_deleted`,
-`executable_in_volatile_dir`, `reparented_to_init`, `children` and a short `ancestry` list
+`executable_in_volatile_dir`, `reparented_to_init`, `children` (those verified running;
+`children_exited` and `children_unverified` when there are any) and a short `ancestry` list
 such as `["sshd(812)", "bash(901)", "payload(4975)"]`.
 
 ## Statistics
@@ -135,20 +136,23 @@ system prompt of the agent now asks for the running state of every inspected pid
 justified from the tool results rather than copied from the computed one. These numbers are
 not comparable with the 2026-12-09 ones below, which used the old prompt and 10 cases.
 
-**Rescored on 28 December 2026.** A review found errors in the scorer and in one case. The
+**Rescored on 28 December 2026.** Two reviews found errors in the scorer and in one case. The
 saved answers were scored again with the fixed scorer; no model was run again. What to keep in
 mind when reading the numbers:
 
 - The runs of `b07-terraform-provider` are left out: the recorded host gave a SHA-256 for a
   612 MB file, which the live host never hashes (limit 64 MiB). The case is fixed for the next
   runs, so the development tables below have 23 cases.
-- The scorer blamed the target for what an answer said about its parent. This had failed 11
-  correct answers, all from `qwen2.5:14b`. It also let through one invented hash cut short.
+- The scorer blamed the target for what an answer said about its parent, read "not running as
+  root" as "not running", and dropped a whole sentence when any part of it was hedged. This
+  had failed 17 correct answers: 13 from `qwen2.5:14b` and 4 from `qwen2.5:7b` with
+  `digest-prefix`. It also let through one invented hash cut short.
 - The answers come from the tool output as it was before the review. Since then `raw` reports
-  the known-good verdict too, and `digest` no longer presents as facts that a missing file was
-  deleted or that a re-parented process detached on purpose.
-- So **raw and digest were not compared on equal evidence**: in the cases with a known-good
-  list only digest told the model the verdict. Part of its advantage on severity may come from
+  the known-good verdict and the ancestry too, `digest` no longer presents as facts that a
+  missing file was deleted or that a re-parented process detached on purpose, and children are
+  called running only after checking their state.
+- So **raw and digest were not compared on equal evidence**: only digest
+  told the model the known-good verdict and the names of the grandparents. Part of its advantage on severity may come from
   there. Only a new run can tell.
 
 Development set (23 cases, 69 runs per configuration):
@@ -211,15 +215,15 @@ Development set (23 cases, 69 runs per configuration):
 | config | mean score | severity | malicious / benign | running state | hash cited | no hallucination | errors | mean latency (p90) | tool calls/run |
 |---|---|---|---|---|---|---|---|---|---|
 | raw, 7b | 0.75 [0.70, 0.81] | 0.54 [0.35, 0.74] | 0.92 / 0.12 [0.00, 0.30] | 0.83 [0.71, 0.93] | 0.65 [0.51, 0.77] | 68/69 | 0 | 167 s (201 s) | 2.2 |
-| digest-prefix, 7b | 0.66 [0.60, 0.73] | 0.64 [0.45, 0.83] | 0.92 / 0.33 [0.09, 0.61] | 0.71 [0.58, 0.84] | 0.26 [0.14, 0.37] | 68/68 | 1 | 159 s (189 s) | 2.2 |
-| digest-prefix, 14b | **0.85 [0.77, 0.92]** | 0.72 [0.55, 0.88] | **1.00** / 0.42 [0.18, 0.67] | **0.96 [0.88, 1.00]** | **0.84 [0.74, 0.93]** | 66/66 | 3 | 414 s (514 s) | 4.3 |
+| digest-prefix, 7b | 0.68 [0.62, 0.74] | 0.64 [0.45, 0.83] | 0.92 / 0.33 [0.09, 0.61] | 0.77 [0.65, 0.88] | 0.26 [0.14, 0.37] | 68/68 | 1 | 159 s (189 s) | 2.2 |
+| digest-prefix, 14b | **0.86 [0.77, 0.93]** | 0.72 [0.55, 0.88] | **1.00** / 0.42 [0.18, 0.67] | **0.97 [0.91, 1.00]** | **0.84 [0.74, 0.93]** | 66/66 | 3 | 414 s (514 s) | 4.3 |
 
 Paired difference against `digest-prefix, 7b`, development set:
 
 | config | mean score | severity | running state | hash cited | cases better / same / worse |
 |---|---|---|---|---|---|
-| digest-prefix, 14b | +0.19 [+0.10, +0.27] | +0.09 [-0.07, +0.25] | +0.25 [+0.13, +0.39] | +0.58 [+0.44, +0.72] | 20 / 1 / 2 |
-| raw, 7b | +0.09 [+0.03, +0.15] | -0.10 [-0.23, +0.00] | +0.12 [-0.03, +0.26] | +0.39 [+0.21, +0.56] | 16 / 2 / 5 |
+| digest-prefix, 14b | +0.18 [+0.09, +0.26] | +0.09 [-0.07, +0.25] | +0.20 [+0.09, +0.33] | +0.58 [+0.44, +0.72] | 20 / 1 / 2 |
+| raw, 7b | +0.08 [+0.01, +0.14] | -0.10 [-0.23, +0.00] | +0.06 [-0.09, +0.20] | +0.39 [+0.21, +0.56] | 16 / 2 / 5 |
 
 Holdout set (6 cases, 18 runs per configuration):
 
@@ -227,9 +231,9 @@ Holdout set (6 cases, 18 runs per configuration):
 |---|---|---|---|---|---|---|---|
 | raw, 7b | 0.77 [0.69, 0.86] | 9/18 | 6/9 / 3/9 | 16/18 | 10/15 | 18/18 | 170 s |
 | digest-prefix, 7b | 0.65 [0.53, 0.78] | 13/17 | 5/9 / 8/9 | 13/17 | 2/15 | 17/17 | 174 s |
-| digest-prefix, 14b | 0.86 [0.64, 1.00] | 17/18 | 8/9 / 9/9 | 14/18 | 12/15 | 16/18 | 355 s |
+| digest-prefix, 14b | 0.88 [0.65, 1.00] | 17/18 | 8/9 / 9/9 | 15/18 | 12/15 | 16/18 | 355 s |
 
-Holdout paired difference, 14b minus 7b: mean score +0.21 [-0.03, +0.43], hash cited
+Holdout paired difference, 14b minus 7b: mean score +0.22 [-0.00, +0.43], hash cited
 +0.67 [+0.27, +1.00]. With 6 cases only the hash difference is outside the noise. Severity
 goes the same way as on the development set; the running state shows no difference.
 
@@ -239,8 +243,8 @@ What the numbers say:
   intervals) and the mean score does not improve. The 7b model reads the verdict and drops
   the hash, however the fact is phrased.
 - **`qwen2.5:14b` is the best configuration so far**, and the gain is the model, not the
-  output format: mean score +0.19 over the 7b with the same digest (interval excludes 0),
-  the running state right in 95% of the runs, hashes quoted in 84% of the runs (higher than raw with the 7b), every malicious chain
+  output format: mean score +0.18 over the 7b with the same digest (interval excludes 0),
+  the running state right in 97% of the runs, hashes quoted in 84% of the runs (higher than raw with the 7b), every malicious chain
   judged high or critical on the development set, and it calls tools twice as often (4.3
   per run). Severity on benign chains is still the weak point (0.42 on the development set,
   9/9 on the holdout set).
@@ -332,7 +336,8 @@ Copy an existing file in `testdata/`, change the alerts, the recorded host and `
 `LoadCases` rejects a case without a name, alerts, a valid label (`malicious` or `benign`) or
 valid expected severities. It also rejects ground truth that contradicts the recorded host: a
 pid expected running that is not recorded, a pid expected gone that is (unless recorded as a
-zombie), or a hash to cite that is not the SHA-256 of any recorded file. A file over 64 MiB must
+zombie), or a hash to cite that is not the SHA-256 of any recorded file. Hashes must be 64 lowercase hex characters, and
+every listed child must be recorded too. A file over 64 MiB must
 have a `hash_note` instead of a hash, as on the live host. `go test ./internal/ai/explain/bench/` loads every
 case of both sets and checks that each set is balanced and that the two do not share names.
 Put a new case in `testdata/` unless it is meant for final verification only.
