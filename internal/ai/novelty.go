@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package ai
 
 // Novelty remembers keys already seen (e.g. executed binaries, parent→child

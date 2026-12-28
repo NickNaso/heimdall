@@ -1,12 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package explain
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -77,8 +76,12 @@ func BuildPrompt(ch Chain) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("prompt: %w", err)
 	}
-	return fmt.Sprintf("Chain rooted at pid %d, highest score %.1f (computed severity: %s).\n<data>\n%s\n</data>",
-		ch.ID, ch.MaxScore, Severity(ch.MaxScore), data), nil
+	note := ""
+	if ch.FollowUp {
+		note = " This is a follow-up: the earlier alerts were already reported, the latest ones are new."
+	}
+	return fmt.Sprintf("Chain rooted at pid %d, highest score %.1f (computed severity: %s).%s\n<data>\n%s\n</data>",
+		ch.ID, ch.MaxScore, Severity(ch.MaxScore), note, data), nil
 }
 
 // Offline produces a deterministic report without a model: useful without a
@@ -91,6 +94,12 @@ func (Offline) Name() string { return "offline" }
 
 func (Offline) Explain(_ context.Context, ch Chain) (string, error) {
 	var b strings.Builder
+	if ch.ID == 0 {
+		for _, a := range ch.Alerts {
+			fmt.Fprintf(&b, "The sensor is degraded: %s\n", displaySafe(a.Message))
+		}
+		return b.String(), nil
+	}
 	fmt.Fprintf(&b, "What happened: chain rooted at pid %d, %d alerts.\n", ch.ID, len(ch.Alerts))
 	seen := map[string]bool{}
 	var paths, dests []string
@@ -168,89 +177,5 @@ func orDash(s string) string {
 	return displaySafe(s)
 }
 
-// Ollama queries a local model through Ollama's HTTP API (/api/chat).
-// The data stays on the machine.
-type Ollama struct {
-	baseURL string
-	model   string
-	client  *http.Client
-}
-
-func NewOllama(baseURL, model string, timeout time.Duration) *Ollama {
-	return &Ollama{
-		baseURL: strings.TrimRight(baseURL, "/"),
-		model:   model,
-		client:  &http.Client{Timeout: timeout},
-	}
-}
-
-func (o *Ollama) Name() string { return "ollama/" + o.model }
-
-type ollamaMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
-}
-
-type ollamaRequest struct {
-	Model    string          `json:"model"`
-	Messages []ollamaMessage `json:"messages"`
-	Stream   bool            `json:"stream"`
-	Options  map[string]any  `json:"options,omitempty"`
-}
-
-type ollamaResponse struct {
-	Message ollamaMessage `json:"message"`
-	Error   string        `json:"error"`
-}
-
 // maxResponse caps how much of the model's response is read, protecting the worker's memory.
 const maxResponse = 1 << 20
-
-func (o *Ollama) Explain(ctx context.Context, ch Chain) (text string, err error) {
-	prompt, err := BuildPrompt(ch)
-	if err != nil {
-		return "", err
-	}
-	body, err := json.Marshal(ollamaRequest{
-		Model: o.model,
-		Messages: []ollamaMessage{
-			{Role: "system", Content: systemPrompt},
-			{Role: "user", Content: prompt},
-		},
-		Options: map[string]any{"temperature": 0.2},
-	})
-	if err != nil {
-		return "", fmt.Errorf("ollama: request: %w", err)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.baseURL+"/api/chat", bytes.NewReader(body))
-	if err != nil {
-		return "", fmt.Errorf("ollama: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := o.client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("ollama: %w", err)
-	}
-	defer func() {
-		if cerr := resp.Body.Close(); cerr != nil && err == nil {
-			text, err = "", fmt.Errorf("ollama: closing response: %w", cerr)
-		}
-	}()
-
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
-	if err != nil {
-		return "", fmt.Errorf("ollama: reading response: %w", err)
-	}
-	var out ollamaResponse
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return "", fmt.Errorf("ollama: HTTP %d, non-JSON response: %.200s", resp.StatusCode, raw)
-	}
-	if resp.StatusCode != http.StatusOK || out.Error != "" {
-		return "", fmt.Errorf("ollama: HTTP %d: %s", resp.StatusCode, out.Error)
-	}
-	if strings.TrimSpace(out.Message.Content) == "" {
-		return "", fmt.Errorf("ollama: empty response")
-	}
-	return out.Message.Content, nil
-}

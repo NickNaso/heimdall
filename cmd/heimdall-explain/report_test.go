@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package main
 
 import (
@@ -13,6 +15,25 @@ import (
 	"github.com/NickNaso/heimdall/internal/alert"
 	"github.com/NickNaso/heimdall/internal/textsafe"
 )
+
+// sensor_degraded is raised once: neither a full queue nor the chains ahead of
+// it may cost or delay it.
+func TestQueueKeepsSensorDegraded(t *testing.T) {
+	var q jobQueue
+	chains := make([]explain.Chain, maxPending+3)
+	for i := range chains {
+		chains[i].ID = uint32(i + 1)
+	}
+	if got := q.push(chains); got != 3 {
+		t.Errorf("dropped %d chains, want 3", got)
+	}
+	if got := q.push([]explain.Chain{{}}); got != 0 {
+		t.Error("sensor_degraded was dropped")
+	}
+	if next := *q.next(); next[0].ID != 0 {
+		t.Errorf("chain %d goes before sensor_degraded", next[0].ID)
+	}
+}
 
 // echoModel stands in for a model that repeats the hostile data it read.
 type echoModel struct{ text string }

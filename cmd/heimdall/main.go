@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //go:build linux
 
 // Command heimdall: eBPF events -> ring buffer -> time windows -> baseline -> alerts.
@@ -69,6 +71,11 @@ func parseFlags() (config, error) {
 }
 
 func main() {
+	// By default the Go runtime kills the process on a write to a closed pipe
+	// on stdout or stderr. Ignored, the write returns EPIPE instead and the
+	// normal shutdown path runs, final counters included.
+	signal.Ignore(syscall.SIGPIPE)
+
 	cfg, err := parseFlags()
 	if err == nil && cfg.version {
 		fmt.Println("heimdall", version.String())
@@ -157,6 +164,7 @@ func run(cfg config) error {
 	}
 	learning := an.Learning(time.Now())
 	var lastEvicted uint64
+	var lastLoss lossCounters
 
 	var outErr error
 	if !cfg.quiet {
@@ -183,6 +191,20 @@ loop:
 				slog.Warn("novelty sets full: oldest entries evicted, they will alert again if seen",
 					"evicted_in_window", st.Evicted-lastEvicted, "evicted_total", st.Evicted, "max_novel", cfg.analyzer.MaxNovel)
 				lastEvicted = st.Evicted
+			}
+			// Lost events and marks are blind spots: report them while they
+			// happen, not only at shutdown.
+			loss := lossCounters{userDrops: src.Stats.Dropped.Load(), overflow: st.Overflowed, taint: st.TaintErrors}
+			if n, err := p.KernelDrops(); err == nil {
+				loss.kernelDrops = n
+			}
+			if n, err := p.KernelTaintErrors(); err == nil {
+				loss.taint += n
+			}
+			if loss != lastLoss {
+				slog.Warn("sensor is losing data (totals)", "dropped_userspace", loss.userDrops,
+					"dropped_kernel", loss.kernelDrops, "overflow", loss.overflow, "taint_errors", loss.taint)
+				lastLoss = loss
 			}
 			if learning && !an.Learning(now) {
 				learning = false
@@ -224,6 +246,9 @@ loop:
 
 	return errors.Join(outErr, <-srcErr)
 }
+
+// lossCounters are the totals of everything the sensor failed to observe.
+type lossCounters struct{ userDrops, kernelDrops, overflow, taint uint64 }
 
 // Text mode prints strings chosen by the watched processes (file names, comm):
 // every one goes through textsafe, so that a newline cannot forge an ALERT

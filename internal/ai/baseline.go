@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package ai
 
 import "fmt"
@@ -39,6 +41,10 @@ type Deviation[K comparable] struct {
 	Z     float64
 }
 
+// idleMean is the mean below which a key counts as idle: one execution decays
+// below it after about 90 empty windows at the default Alpha.
+const idleMean = 0.01
+
 // Baseline keeps an EWMA for each key (e.g. program+user) and reports the
 // windows whose count exceeds the norm by at least Threshold deviations.
 // Not safe for concurrent use: use it from a single goroutine.
@@ -70,9 +76,19 @@ func (b *Baseline[K]) Observe(counts map[K]uint64, out []Deviation[K]) []Deviati
 		st.Update(x, b.cfg.Alpha)
 		b.stats[k] = st
 	}
+	swept := false
 	for k, c := range counts {
 		if _, known := b.stats[k]; known {
 			continue
+		}
+		// Make room only when needed: a forgotten key has to warm up again.
+		if len(b.stats) >= b.cfg.MaxKeys && !swept {
+			swept = true
+			for old, st := range b.stats {
+				if _, active := counts[old]; !active && st.Mean < idleMean {
+					delete(b.stats, old)
+				}
+			}
 		}
 		if len(b.stats) >= b.cfg.MaxKeys {
 			b.overflow++

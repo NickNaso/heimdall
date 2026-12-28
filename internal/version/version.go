@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package version holds the build identity of the Heimdall binaries.
 //
 // Release builds set the variables with -ldflags, for example:

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //go:build linux
 
 // Package probe loads and attaches Heimdall's eBPF programs.
@@ -6,7 +8,7 @@ package probe
 // Recent kernels are built with -fms-extensions and embed tagged structs and
 // unions as anonymous members; bpftool dumps them into vmlinux.h as
 // "struct foo;" inside a struct body, which only compiles with the same flag.
-//go:generate go tool bpf2go -cc clang -cflags "-O2 -g -Wall -Werror -fms-extensions -Wno-microsoft-anon-tag" -target amd64,arm64 -type exec_event -type connect_event heimdall ../../bpf/heimdall.bpf.c -- -I../../bpf
+//go:generate go tool bpf2go -cc clang -cflags "-O2 -g -Wall -Werror -fms-extensions -Wno-microsoft-anon-tag" -target amd64,arm64 -type exec_event -type connect_event -type taint_mark heimdall ../../bpf/heimdall.bpf.c -- -I../../bpf
 
 import (
 	"errors"
@@ -82,10 +84,13 @@ func Load() (*Probe, error) {
 	return p, nil
 }
 
-// Taint marks pid as the root of a suspicious chain: from now on the kernel
-// propagates the mark to child processes and reports it in events (root_pid).
-func (p *Probe) Taint(pid uint32) error {
-	if err := p.objs.Tainted.Update(pid, pid, ebpf.UpdateAny); err != nil {
+// Taint marks the process pid, started at startNs, as the root of a suspicious
+// chain: from now on the kernel propagates the mark to child processes and
+// reports it in events (root_pid, root_start_ns). If the pid belongs to another
+// process by now, the kernel ignores the mark.
+func (p *Probe) Taint(pid uint32, startNs uint64) error {
+	mark := heimdallTaintMark{RootPid: pid, RootStartNs: startNs, StartNs: startNs}
+	if err := p.objs.Tainted.Update(pid, mark, ebpf.UpdateAny); err != nil {
 		return fmt.Errorf("taint pid %d: %w", pid, err)
 	}
 	return nil

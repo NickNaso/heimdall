@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package alert defines Heimdall's alerts and their JSON format: it is the
 // contract between the hot path (heimdall) and the cold path (heimdall-explain).
 package alert
@@ -107,18 +109,15 @@ func (s *Signal) UnmarshalJSON(b []byte) error {
 	if err := json.Unmarshal(b, &names); err != nil {
 		return fmt.Errorf("signals: %w", err)
 	}
+	// Unknown names are skipped: a newer sensor must not make an older
+	// reader drop the whole alert, which keeps its score.
 	var out Signal
 	for _, n := range names {
-		found := false
 		for _, w := range signals {
 			if w.name == n {
 				out |= w.sig
-				found = true
 				break
 			}
-		}
-		if !found {
-			return fmt.Errorf("signals: unknown signal %q", n)
 		}
 	}
 	*s = out
@@ -142,6 +141,12 @@ type Alert struct {
 	Dest     string    `json:"dest,omitempty"`      // ip:port for novel_connect
 	RootPath string    `json:"root_path,omitempty"` // root's executable, when correlated
 	Message  string    `json:"message"`
+
+	// Start of pid, ppid and root_pid, in nanoseconds since boot: with the pid
+	// they identify a process even after the pid is reused. 0 when unknown.
+	StartNs     uint64 `json:"start_ns,omitempty"`
+	PpidStartNs uint64 `json:"ppid_start_ns,omitempty"`
+	RootStartNs uint64 `json:"root_start_ns,omitempty"`
 }
 
 // ChainID identifies the process chain the alert belongs to: the root when
@@ -152,4 +157,12 @@ func (a *Alert) ChainID() uint32 {
 		return a.RootPid
 	}
 	return a.Pid
+}
+
+// ChainStartNs is the start of the process ChainID names, 0 when unknown.
+func (a *Alert) ChainStartNs() uint64 {
+	if a.RootPid != 0 {
+		return a.RootStartNs
+	}
+	return a.StartNs
 }

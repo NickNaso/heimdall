@@ -9,6 +9,51 @@ and defaults.
 
 ## [Unreleased]
 
+### Added
+
+- `make vet`, a CI workflow, `SECURITY.md`, SPDX headers on the Go files and
+  `heimdall-explain -request-timeout`.
+- Alerts carry `start_ns`, `ppid_start_ns` and `root_start_ns`, which identify a
+  process even after its pid is reused.
+
+### Changed
+
+- The `ollama` backend is now a deprecated alias for `agent` without tools.
+- `heimdall-explain -timeout` defaults to 5m.
+- Novelty of lineages and destination ports also depends on the executable, so a
+  process cannot pass for another by changing its name.
+
+### Fixed
+
+- A chain's later execs are still marked as descendants after its first
+  correlated connection.
+- The chain mark survives the exit of the main thread and an exec from another
+  thread.
+- Reused pids no longer inherit a chain, in the sensor or in `heimdall-explain`,
+  and descendants of an exited root stay with it. `process_info` discloses only
+  processes whose start time matches the alerts, parents and children included.
+- Stale ring buffer bytes no longer make one binary or lineage look new again.
+- An executable nested too deep to resolve gets `suspicious_path`, and equal names
+  in different directories too deep to resolve are different binaries.
+- A root that execs again keeps its higher score; a root that cannot be
+  remembered is not marked.
+- A full rate baseline forgets idle keys and raises `sensor_degraded`; lost
+  events are logged while the sensor runs.
+- `heimdall-explain` reports `sensor_degraded`, no longer drops bursts of chains
+  or anything of an `-in` file, never drops `sensor_degraded` behind waiting
+  chains, shows the new alert in the follow-up of a full chain, keeps context for late alerts, keeps the most severe
+  alerts of a full chain, accepts unknown signal names, names only enabled tools
+  in the agent prompt and does not resolve `..` lexically in `file_info`.
+- Relative and non-canonical exec paths (`./payload`, `//tmp/x`,
+  `/var/../tmp/x`) and symlinks to a binary in a volatile directory now get
+  `suspicious_path`. Alerts report an absolute path where it can be resolved,
+  and one file reached by different spellings is one `new_binary` (except
+  through symlinks or `..`).
+  ([#3](https://github.com/NickNaso/heimdall/issues/3))
+- `heimdall` and `heimdall-explain` are no longer killed by SIGPIPE when stdout
+  closes. They shut down and log their final counters.
+  ([#2](https://github.com/NickNaso/heimdall/issues/2))
+
 ## [0.0.1] - 2026-12-08
 
 First tagged release.
