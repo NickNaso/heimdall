@@ -39,9 +39,7 @@ func (a *Analyzer) binaryKey(ev *probe.ExecEvent) binaryKey {
 	// A filename that fills the buffer was cut short: only the file identity
 	// tells apart two binaries sharing that prefix.
 	if len(cBytes(ev.Filename[:])) == len(ev.Filename)-1 {
-		a.pathBuf = append(a.pathBuf, 0)
-		a.pathBuf = binary.LittleEndian.AppendUint64(a.pathBuf, ev.ExeId.Ino)
-		a.pathBuf = binary.LittleEndian.AppendUint32(a.pathBuf, ev.ExeId.Dev)
+		a.pathBuf = appendFileID(append(a.pathBuf, 0), ev.ExeId.Ino, ev.ExeId.Dev)
 	}
 	return sha256.Sum256(a.pathBuf)
 }
@@ -59,7 +57,7 @@ func (a *Analyzer) resolveExec(ev *probe.ExecEvent) execPath {
 		if exe, ok := kernelPath(ev.Exe[:], ev.ExeLen); ok && suspiciousPath(exe) {
 			return execPath{path: exe, suspicious: true}
 		}
-		return execPath{path: invoked[:i], suspicious: ev.CwdLen&pathTruncated != 0}
+		return execPath{path: invoked[:i], suspicious: (ev.CwdLen|ev.ExeLen)&pathTruncated != 0}
 	}
 	if invoked != "" && suspiciousPath(path.Clean(invoked)) {
 		return execPath{path: invoked, suspicious: true}
@@ -67,13 +65,16 @@ func (a *Analyzer) resolveExec(ev *probe.ExecEvent) execPath {
 	if exe, ok := kernelPath(ev.Exe[:], ev.ExeLen); ok && suspiciousPath(exe) {
 		return execPath{path: exe, suspicious: true}
 	}
-	return execPath{path: invoked}
+	// The invoked path looks harmless, but a symlink may lead to an executable
+	// too deep to resolve: as above, that is suspicious by itself.
+	return execPath{path: invoked, suspicious: ev.ExeLen&pathTruncated != 0}
 }
 
 // appendExecPath appends the normalized absolute path of ev.Filename to dst,
 // which must be empty. If a relative filename cannot be made absolute, it
-// appends the filename, a NUL and the raw working directory, so that the same
-// name in different directories does not collapse into one key.
+// appends the filename, a NUL, the raw working directory and its identity, so
+// that the same name in different directories does not collapse into one key,
+// even when the names that could be recorded are the same.
 func appendExecPath(dst []byte, ev *probe.ExecEvent) []byte {
 	name := cBytes(ev.Filename[:])
 	if len(name) == 0 || name[0] == '/' || strings.HasPrefix(string(name), "memfd:") {
@@ -83,11 +84,17 @@ func appendExecPath(dst []byte, ev *probe.ExecEvent) []byte {
 	cwd := ev.Cwd[:min(int(n&^pathFlags), len(ev.Cwd))]
 	if n&pathFlags != 0 {
 		dst = append(appendNormalized(dst, name), 0)
-		return append(dst, asBytes(cwd)...)
+		dst = append(dst, asBytes(cwd)...)
+		return appendFileID(dst, ev.CwdId.Ino, ev.CwdId.Dev)
 	}
 	dst = appendKernelNames(dst, cwd)
 	dst = append(dst, '/')
 	return appendNormalized(dst, name)
+}
+
+func appendFileID(dst []byte, ino uint64, dev uint32) []byte {
+	dst = binary.LittleEndian.AppendUint64(dst, ino)
+	return binary.LittleEndian.AppendUint32(dst, dev)
 }
 
 // appendNormalized appends p to dst without empty and "." components.

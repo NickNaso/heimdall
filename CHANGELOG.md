@@ -13,6 +13,8 @@ and defaults.
 
 - `make vet`, a CI workflow, `SECURITY.md`, SPDX headers on the Go files and
   `heimdall-explain -request-timeout`.
+- Alerts carry `start_ns`, `ppid_start_ns` and `root_start_ns`, which identify a
+  process even after its pid is reused.
 
 ### Changed
 
@@ -27,15 +29,19 @@ and defaults.
   correlated connection.
 - The chain mark survives the exit of the main thread and an exec from another
   thread.
-- Reused pids no longer inherit a chain, and `process_info` does not disclose
-  the process that now holds one.
+- Reused pids no longer inherit a chain, in the sensor or in `heimdall-explain`,
+  and descendants of an exited root stay with it. `process_info` discloses only
+  processes whose start time matches the alerts, parents and children included.
 - Stale ring buffer bytes no longer make one binary or lineage look new again.
+- An executable nested too deep to resolve gets `suspicious_path`, and equal names
+  in different directories too deep to resolve are different binaries.
 - A root that execs again keeps its higher score; a root that cannot be
   remembered is not marked.
 - A full rate baseline forgets idle keys and raises `sensor_degraded`; lost
   events are logged while the sensor runs.
 - `heimdall-explain` reports `sensor_degraded`, no longer drops bursts of chains
-  or lines of an `-in` file, keeps context for late alerts, keeps the most severe
+  or anything of an `-in` file, never drops `sensor_degraded` behind waiting
+  chains, shows the new alert in the follow-up of a full chain, keeps context for late alerts, keeps the most severe
   alerts of a full chain, accepts unknown signal names, names only enabled tools
   in the agent prompt and does not resolve `..` lexically in `file_info`.
 - Relative and non-canonical exec paths (`./payload`, `//tmp/x`,

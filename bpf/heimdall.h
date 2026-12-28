@@ -39,12 +39,24 @@ struct file_id {
 };
 
 /*
+ * Mark of a process in a tainted chain. A pid alone does not identify a
+ * process: start_ns tells whether the mark is about the one that now holds the
+ * pid, root_start_ns which process root_pid was.
+ */
+struct taint_mark {
+	__u32 root_pid;
+	__u32 _pad;
+	__u64 root_start_ns;
+	__u64 start_ns;   /* start of the marked process itself */
+};
+
+/*
  * Layouts shared between kernel and Go (bpf2go generates the Go structs from BTF).
  * No implicit padding: fields are ordered by alignment, explicit padding where
  * needed, sizeof is a multiple of 8. Keep this invariant when adding fields.
  */
 
-/* sizeof == 1912 */
+/* sizeof == 1944 */
 struct exec_event {
 	__u32 kind;       /* EVENT_EXEC */
 	__u32 pid;        /* tgid */
@@ -55,8 +67,11 @@ struct exec_event {
 	__u64 ts_ns;      /* bpf_ktime_get_boot_ns() */
 	__u64 cgroup_id;
 	__u64 start_ns;   /* process start (boot time): tells reused pids apart */
+	__u64 pstart_ns;  /* start of ppid */
+	__u64 root_start_ns; /* start of root_pid, 0 if none */
 	struct file_id exe_id;  /* mapped executable */
 	struct file_id pexe_id; /* real_parent's executable */
+	struct file_id cwd_id;  /* working directory; all zero when filename is absolute */
 	char  comm[TASK_COMM_LEN];   /* program just executed */
 	char  pcomm[TASK_COMM_LEN];  /* real_parent->comm */
 	char  filename[FILENAME_LEN]; /* as passed to execve: may be relative */
@@ -66,7 +81,7 @@ struct exec_event {
 	char  cwd[PATH_BUF_LEN + NAME_BUF_LEN]; /* working directory, for a relative filename */
 };
 
-/* Outgoing TCP connection (transition to SYN_SENT). sizeof == 96 */
+/* Outgoing TCP connection (transition to SYN_SENT). sizeof == 104 */
 struct connect_event {
 	__u32 kind;       /* EVENT_CONNECT */
 	__u32 pid;        /* tgid of the process calling connect() */
@@ -78,6 +93,7 @@ struct connect_event {
 	__u64 ts_ns;
 	__u64 cgroup_id;
 	__u64 start_ns;   /* as in exec_event */
+	__u64 root_start_ns; /* as in exec_event */
 	struct file_id exe_id;
 	__u8  daddr[16];  /* IPv4 in the first 4 bytes, IPv6 in full */
 	char  comm[TASK_COMM_LEN];

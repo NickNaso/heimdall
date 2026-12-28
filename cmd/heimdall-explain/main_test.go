@@ -65,7 +65,9 @@ func TestClosedStdoutShutsDownCleanly(t *testing.T) {
 
 func TestSavedFileIsExplainedInFull(t *testing.T) {
 	var in strings.Builder
-	for pid := 1; pid <= 200; pid++ {
+	// More chains than the collector (1024) and the queue (1024) hold together.
+	const chains = 3000
+	for pid := 1; pid <= chains; pid++ {
 		fmt.Fprintf(&in, `{"kind":"novel_exec","score":6,"pid":%d,"message":"x"}`+"\n", pid)
 	}
 	in.WriteString(`{"kind":"sensor_degraded","score":9,"message":"set full"}` + "\n")
@@ -85,8 +87,8 @@ func TestSavedFileIsExplainedInFull(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := strings.Count(string(out), "=== Chain pid "); n != 200 {
-		t.Errorf("%d chains explained, want 200", n)
+	if n := strings.Count(string(out), "=== Chain pid "); n != chains {
+		t.Errorf("%d chains explained, want %d", n, chains)
 	}
 	if !strings.Contains(string(out), "=== Sensor degraded") {
 		t.Error("sensor_degraded was not reported")

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -80,6 +81,13 @@ func TestExecPathsFromKernel(t *testing.T) {
 		if ino := fi.Sys().(*syscall.Stat_t).Ino; ev.ExeId.Ino != ino || ev.PexeId.Ino == 0 || ev.StartNs == 0 {
 			t.Errorf("exe_id=%+v pexe_id=%+v start=%d, want inode %d", ev.ExeId, ev.PexeId, ev.StartNs, ino)
 		}
+		di, err := os.Stat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ino := di.Sys().(*syscall.Stat_t).Ino; ev.CwdId.Ino != ino {
+			t.Errorf("cwd_id = %+v, want inode %d", ev.CwdId, ino)
+		}
 		if got := joinNames(t, ev.Cwd[:], ev.CwdLen); got != dir {
 			t.Errorf("cwd = %q, want %q", got, dir)
 		}
@@ -132,7 +140,8 @@ func TestTaintSurvivesExecFromAThread(t *testing.T) {
 		t.Fatal(err)
 	}
 	pid := uint32(cmd.Process.Pid)
-	if err := p.Taint(pid); err != nil {
+	start := waitExec(t, rd, pid, "").StartNs
+	if err := p.Taint(pid, start); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := in.Write([]byte{1}); err != nil {
@@ -142,6 +151,15 @@ func TestTaintSurvivesExecFromAThread(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	ev := waitExec(t, rd, pid, "true")
+	if ev.RootPid != pid || ev.RootStartNs != start {
+		t.Fatalf("root = %d started at %d, want %d at %d: the mark was lost", ev.RootPid, ev.RootStartNs, pid, start)
+	}
+}
+
+// waitExec returns the exec event of a process; comm "" accepts any program.
+func waitExec(t *testing.T, rd *ringbuf.Reader, pid uint32, comm string) *ExecEvent {
+	t.Helper()
 	rd.SetDeadline(time.Now().Add(5 * time.Second))
 	for {
 		rec, err := rd.Read()
@@ -152,13 +170,76 @@ func TestTaintSurvivesExecFromAThread(t *testing.T) {
 			continue
 		}
 		ev := (*ExecEvent)(unsafe.Pointer(&rec.RawSample[0]))
-		if ev.Kind != EventExec || ev.Pid != pid || cString(ev.Comm[:]) != "true" {
-			continue
+		if ev.Kind == EventExec && ev.Pid == pid && (comm == "" || cString(ev.Comm[:]) == comm) {
+			return ev
 		}
-		if ev.RootPid != pid {
-			t.Fatalf("root_pid = %d, want %d: the mark was lost", ev.RootPid, pid)
+	}
+}
+
+// A child inherits the mark with the identity of its root, but only from the
+// process that was marked, not from another one holding the same pid.
+func TestTaintFollowsTheProcessNotThePid(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root to load eBPF programs")
+	}
+	p, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	rd, err := ringbuf.NewReader(p.Events())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rd.Close()
+
+	for name, stale := range map[string]uint64{"marked": 0, "pid reused": 1} {
+		// The shell waits for a line, then runs a child and prints its pid.
+		cmd := exec.Command("/bin/sh", "-c", "read x; /bin/true & echo $!; wait")
+		in, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
 		}
-		return
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		pid := uint32(cmd.Process.Pid)
+		start := waitExec(t, rd, pid, "").StartNs
+		// heimdall-explain compares start_ns with field 22 of this file.
+		stat, err := os.ReadFile("/proc/" + strconv.Itoa(cmd.Process.Pid) + "/stat")
+		if err != nil {
+			t.Fatal(err)
+		}
+		f := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+		if want := strconv.FormatUint(start/uint64(time.Second/100), 10); f[19] != want {
+			t.Errorf("start in /proc = %s ticks, start_ns says %s", f[19], want)
+		}
+		if err := p.Taint(pid, start-stale); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := in.Write([]byte("\n")); err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Wait(); err != nil {
+			t.Fatal(err)
+		}
+		child, err := strconv.ParseUint(strings.TrimSpace(out.String()), 10, 32)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ev := waitExec(t, rd, uint32(child), "")
+		wantPid, wantStart := pid, start
+		if stale != 0 {
+			wantPid, wantStart = 0, 0
+		}
+		if ev.RootPid != wantPid || ev.RootStartNs != wantStart {
+			t.Errorf("%s: root = %d started at %d, want %d at %d", name, ev.RootPid, ev.RootStartNs, wantPid, wantStart)
+		}
+		if ev.Ppid != pid || ev.PstartNs != start {
+			t.Errorf("%s: parent = %d started at %d, want %d at %d", name, ev.Ppid, ev.PstartNs, pid, start)
+		}
 	}
 }
 

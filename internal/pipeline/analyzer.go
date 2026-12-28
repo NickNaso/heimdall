@@ -40,7 +40,7 @@ const (
 // Tainter marks a process as the root of a suspicious chain, so that the
 // kernel propagates the mark to its children (implemented by probe.Probe).
 type Tainter interface {
-	Taint(pid uint32) error
+	Taint(pid uint32, startNs uint64) error
 }
 
 // AnalyzerConfig tunes windows, learning, baseline and correlation.
@@ -94,13 +94,18 @@ type fileID struct {
 	Dev uint32
 }
 
+// procID identifies a process: a pid alone may be reused.
+type procID struct {
+	Pid     uint32
+	StartNs uint64
+}
+
 // recentExec remembers a novel_exec to correlate it with later events.
 type recentExec struct {
 	at      time.Time
 	score   float64
 	signals Signal
 	path    string
-	startNs uint64 // start of the root process: a reused pid has another
 	// connected: a connection was already correlated with this exec. The entry
 	// stays, so that later descendants are still recognized.
 	connected bool
@@ -125,7 +130,7 @@ type Analyzer struct {
 	degraded      [numNoveltySets]bool
 	ratesDegraded bool
 
-	recent         map[uint32]recentExec // root pid (tgid) → recent novel_exec
+	recent         map[procID]recentExec // chain root → recent novel_exec
 	recentOverflow uint64
 
 	tainter     Tainter
@@ -145,8 +150,8 @@ func (a *Analyzer) TaintErrors() uint64 { return a.taintErrors }
 
 // recentRoot returns the open novel_exec for the given root, if it exists
 // and is still within the correlation window.
-func (a *Analyzer) recentRoot(root uint32, now time.Time) (recentExec, bool) {
-	if root == 0 {
+func (a *Analyzer) recentRoot(root procID, now time.Time) (recentExec, bool) {
+	if root.Pid == 0 {
 		return recentExec{}, false
 	}
 	r, ok := a.recent[root]
@@ -179,7 +184,7 @@ func NewAnalyzer(cfg AnalyzerConfig, now time.Time) (*Analyzer, error) {
 		binaries: ai.NewNovelty[binaryKey](cfg.MaxNovel),
 		lineages: ai.NewNovelty[lineageKey](cfg.MaxNovel),
 		dests:    ai.NewNovelty[destKey](cfg.MaxNovel),
-		recent:   make(map[uint32]recentExec),
+		recent:   make(map[procID]recentExec),
 	}, nil
 }
 
@@ -217,8 +222,9 @@ func (a *Analyzer) ObserveExec(ev *probe.ExecEvent, now time.Time, emit func(Ale
 	// Descendant of a novel_exec that is still open (mark propagated by the kernel).
 	var root recentExec
 	descendant := false
-	if ev.RootPid != ev.Pid {
-		root, descendant = a.recentRoot(ev.RootPid, now)
+	self := procID{ev.Pid, ev.StartNs}
+	if id := (procID{ev.RootPid, ev.RootStartNs}); id != self {
+		root, descendant = a.recentRoot(id, now)
 	}
 	if !newBinary && !newLineage && !descendant {
 		return // common case: no string is built
@@ -250,8 +256,8 @@ func (a *Analyzer) ObserveExec(ev *probe.ExecEvent, now time.Time, emit func(Ale
 		// tied to the original root.
 		// Only a remembered root is marked: the kernel mark of a root user
 		// space forgot could never be correlated.
-		if a.remember(ev.Pid, recentExec{at: now, score: score, signals: sig, path: path, startNs: ev.StartNs}) && a.tainter != nil {
-			if err := a.tainter.Taint(ev.Pid); err != nil {
+		if a.remember(self, recentExec{at: now, score: score, signals: sig, path: path}) && a.tainter != nil {
+			if err := a.tainter.Taint(ev.Pid, ev.StartNs); err != nil {
 				a.taintErrors++
 			}
 		}
@@ -260,9 +266,10 @@ func (a *Analyzer) ObserveExec(ev *probe.ExecEvent, now time.Time, emit func(Ale
 		Time: now, Kind: AlertNovelExec, Score: score, Signals: sig,
 		Pid: ev.Pid, Ppid: ev.Ppid, Uid: ev.Uid,
 		Parent: CString(ev.Pcomm[:]), Comm: CString(ev.Comm[:]), Path: path,
+		StartNs: ev.StartNs, PpidStartNs: ev.PstartNs,
 	}
 	if descendant {
-		al.RootPid, al.RootPath = ev.RootPid, root.path
+		al.RootPid, al.RootStartNs, al.RootPath = ev.RootPid, ev.RootStartNs, root.path
 	}
 	al.Message = fmt.Sprintf("%s → %s %s [%s]%s (pid=%d ppid=%d uid=%d)",
 		al.Parent, al.Comm, path, sig, origin, ev.Pid, ev.Ppid, ev.Uid)
@@ -300,20 +307,20 @@ func (a *Analyzer) checkNovelty(set int, evicted uint64, now time.Time, emit fun
 // remember records the novel_exec of a root and reports whether there was room.
 // A root that execs again while still open keeps its higher score and the path
 // that earned it.
-func (a *Analyzer) remember(pid uint32, r recentExec) bool {
-	old, ok := a.recent[pid]
+func (a *Analyzer) remember(id procID, r recentExec) bool {
+	old, ok := a.recent[id]
 	switch {
 	case !ok && len(a.recent) >= a.cfg.MaxRecent:
 		a.recentOverflow++
 		return false
-	case ok && old.startNs == r.startNs && r.at.Sub(old.at) <= a.cfg.Correlate:
+	case ok && r.at.Sub(old.at) <= a.cfg.Correlate:
 		if old.score >= r.score {
 			r.score, r.path = old.score, old.path
 		}
 		r.signals |= old.signals
 		r.connected = old.connected
 	}
-	a.recent[pid] = r
+	a.recent[id] = r
 	return true
 }
 
@@ -334,15 +341,12 @@ func (a *Analyzer) ObserveConnect(ev *probe.ConnectEvent, now time.Time, emit fu
 	}
 	// The root is the process itself or, when the kernel marked it as a
 	// descendant, the root of its chain.
-	key := ev.Pid
+	self := procID{ev.Pid, ev.StartNs}
+	key := self
 	if ev.RootPid != 0 {
-		key = ev.RootPid
+		key = procID{ev.RootPid, ev.RootStartNs}
 	}
 	rec, open := a.recentRoot(key, now)
-	// The pid of an exited root may belong to another process by now.
-	if open && key == ev.Pid && rec.startNs != ev.StartNs {
-		open = false
-	}
 	// One correlation per chain: later connections from the same root do not
 	// repeat the alert.
 	correlated := open && !rec.connected
@@ -361,17 +365,18 @@ func (a *Analyzer) ObserveConnect(ev *probe.ConnectEvent, now time.Time, emit fu
 	if correlated {
 		score += rec.score
 		via := ""
-		if key != ev.Pid {
-			via = fmt.Sprintf(" root pid=%d", key)
+		if key != self {
+			via = fmt.Sprintf(" root pid=%d", key.Pid)
 		}
 		origin = fmt.Sprintf(" ← exec%s %s [%s]", via, rec.path, rec.signals)
 	}
 	al := Alert{
 		Time: now, Kind: AlertNovelConnect, Score: score, Signals: sig,
 		Pid: ev.Pid, Uid: ev.Uid, Comm: CString(ev.Comm[:]), Dest: DestString(ev),
+		StartNs: ev.StartNs,
 	}
 	if open {
-		al.RootPid, al.RootPath = key, rec.path
+		al.RootPid, al.RootStartNs, al.RootPath = key.Pid, key.StartNs, rec.path
 	}
 	al.Message = fmt.Sprintf("%s → %s [%s]%s (pid=%d uid=%d)",
 		al.Comm, al.Dest, sig, origin, ev.Pid, ev.Uid)
@@ -418,9 +423,9 @@ func (a *Analyzer) CloseWindow(now time.Time, emit func(Alert)) WindowStats {
 		emit(Alert{Time: now, Kind: AlertSensorDegraded, Score: sensorDegradedScore,
 			Message: fmt.Sprintf("rate baseline is full (%d keys): new programs get no rate_spike detection until idle ones are forgotten", a.rates.Keys())})
 	}
-	for pid, r := range a.recent {
+	for id, r := range a.recent {
 		if now.Sub(r.at) > a.cfg.Correlate {
-			delete(a.recent, pid)
+			delete(a.recent, id)
 		}
 	}
 

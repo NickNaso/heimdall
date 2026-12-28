@@ -226,7 +226,7 @@ sudo ./bin/heimdall [flags]
 | `-fallback` | `true` | If the model fails, print the rule-based report instead. |
 | `-settle` | `5s` | Quiet time after a chain's last alert before it is explained. |
 | `-min-score` | `5` | Minimum chain score worth explaining. |
-| `-queue` | `1024` | Alerts waiting to be grouped; beyond it they are dropped and counted. |
+| `-queue` | `1024` | Alerts waiting to be grouped; beyond it they are dropped and counted, except from a file and `sensor_degraded`. |
 
 ### Make targets
 
@@ -319,12 +319,17 @@ alerts but can never make a new binary, lineage or port look known. Evictions ar
 `heimdall -json` writes one alert per line using a stable schema (`internal/alert`):
 
 ```json
-{"time":"2026-12-08T10:51:26.835Z","kind":"novel_exec","score":4,"signals":["new_binary","suspicious_path","new_lineage"],"pid":4568,"ppid":4415,"uid":0,"parent":"bash","comm":"payload","path":"/tmp/payload","message":"..."}
+{"time":"2026-12-08T10:51:26.835Z","kind":"novel_exec","score":4,"signals":["new_binary","suspicious_path","new_lineage"],"pid":4568,"ppid":4415,"uid":0,"parent":"bash","comm":"payload","path":"/tmp/payload","message":"...","start_ns":8123456789012,"ppid_start_ns":7001234567890}
 ```
+
+`start_ns`, `ppid_start_ns` and `root_start_ns` are when those processes started, in
+nanoseconds since boot: a pid may be reused, the pair is not. `process_info` describes a
+process only if its start matches, so it says nothing for alerts without them (Heimdall 0.0.1).
 
 `heimdall-explain` groups alerts by chain (`root_pid`). Once a chain has been quiet for
 `-settle` and its highest score reaches `-min-score`, it is explained by the selected
-backend. `rate_spike` alerts belong to no chain and are not explained; `sensor_degraded` is
+backend. A saved file (`-in`) waits for the diagnoses instead of dropping chains, which close
+at its end or to make room for others. `rate_spike` alerts belong to no chain and are not explained; `sensor_degraded` is
 always reported. An alert arriving after its chain was reported produces a follow-up
 that includes the earlier ones. `-tools ""` gives a single request with no tools.
 (`-backend ollama` and `-ollama-url` are deprecated aliases for that.)

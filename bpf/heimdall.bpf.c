@@ -25,7 +25,7 @@ struct {
 } ringbuf_drops SEC(".maps");
 
 /*
- * Tainted processes: tgid -> tgid of the chain root. User space inserts the
+ * Tainted processes: tgid -> chain root. User space inserts the
  * root when it reports a novel_exec; the kernel propagates the mark to
  * children on fork and removes it on exit. LRU keeps memory bounded even if
  * some entries are never cleaned up (e.g. a missed exit).
@@ -34,7 +34,7 @@ struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
 	__uint(max_entries, 8192);
 	__type(key, __u32);
-	__type(value, __u32);
+	__type(value, struct taint_mark);
 } tainted SEC(".maps");
 
 /* Failed taint propagations on fork (summed per CPU in Go). */
@@ -58,16 +58,20 @@ static __always_inline void count_drop(void)
 		(*cnt)++;
 }
 
-static __always_inline __u32 root_of(__u32 tgid)
+/*
+ * The mark of the process tgid that started at start_ns. User space marks a
+ * root some time after its exec: by then the pid may belong to another process,
+ * which must not inherit the chain.
+ */
+static __always_inline struct taint_mark *mark_of(__u32 tgid, __u64 start_ns)
 {
-	__u32 *root = bpf_map_lookup_elem(&tainted, &tgid);
-	return root ? *root : 0;
+	struct taint_mark *mark = bpf_map_lookup_elem(&tainted, &tgid);
+
+	return mark && mark->start_ns == start_ns ? mark : NULL;
 }
 
-static __always_inline void read_file_id(struct file_id *id, struct task_struct *task)
+static __always_inline void read_file_id(struct file_id *id, struct inode *inode)
 {
-	struct inode *inode = BPF_CORE_READ(task, mm, exe_file, f_inode);
-
 	id->ino = 0;
 	id->dev = 0;
 	id->_pad = 0;
@@ -140,14 +144,17 @@ int BPF_PROG(handle_fork, struct task_struct *parent, struct task_struct *child)
 {
 	__u32 ptgid = parent->tgid;
 	__u32 ctgid = child->tgid;
-	__u32 *root;
+	struct taint_mark *mark, copy = {};
 
 	if (child->pid != ctgid)
 		return 0;
-	root = bpf_map_lookup_elem(&tainted, &ptgid);
-	if (!root)
+	mark = mark_of(ptgid, parent->group_leader->start_boottime);
+	if (!mark)
 		return 0;
-	if (bpf_map_update_elem(&tainted, &ctgid, root, BPF_ANY) < 0) {
+	copy.root_pid = mark->root_pid;
+	copy.root_start_ns = mark->root_start_ns;
+	copy.start_ns = child->start_boottime;
+	if (bpf_map_update_elem(&tainted, &ctgid, &copy, BPF_ANY) < 0) {
 		__u32 key = 0;
 		__u64 *cnt = bpf_map_lookup_elem(&taint_errors, &key);
 		if (cnt)
@@ -181,6 +188,7 @@ int handle_exec(struct trace_event_raw_sched_process_exec *ctx)
 {
 	struct exec_event *e;
 	struct task_struct *task;
+	struct taint_mark *mark;
 	__u64 pid_tgid, uid_gid;
 	__u32 off;
 
@@ -198,13 +206,16 @@ int handle_exec(struct trace_event_raw_sched_process_exec *ctx)
 	e->ts_ns     = bpf_ktime_get_boot_ns();
 	e->cgroup_id = bpf_get_current_cgroup_id();
 	e->pid       = pid_tgid >> 32;
-	e->root_pid  = root_of(e->pid);
 	e->ppid      = BPF_CORE_READ(task, real_parent, tgid);
 	e->uid       = (__u32)uid_gid;
 	e->gid       = uid_gid >> 32;
 	e->start_ns  = BPF_CORE_READ(task, group_leader, start_boottime);
-	read_file_id(&e->exe_id, task);
-	read_file_id(&e->pexe_id, BPF_CORE_READ(task, real_parent));
+	e->pstart_ns = BPF_CORE_READ(task, real_parent, group_leader, start_boottime);
+	mark = mark_of(e->pid, e->start_ns);
+	e->root_pid      = mark ? mark->root_pid : 0;
+	e->root_start_ns = mark ? mark->root_start_ns : 0;
+	read_file_id(&e->exe_id, BPF_CORE_READ(task, mm, exe_file, f_inode));
+	read_file_id(&e->pexe_id, BPF_CORE_READ(task, real_parent, mm, exe_file, f_inode));
 	bpf_get_current_comm(&e->comm, sizeof(e->comm));
 	/* Ring buffer memory is not zeroed: on error leave an empty string. */
 	if (BPF_CORE_READ_STR_INTO(&e->pcomm, task, real_parent, comm) < 0)
@@ -222,9 +233,12 @@ int handle_exec(struct trace_event_raw_sched_process_exec *ctx)
 	read_path(e->exe, &e->exe_len, BPF_CORE_READ(task, mm, exe_file, f_path.dentry),
 		  BPF_CORE_READ(task, mm, exe_file, f_path.mnt));
 	e->cwd_len = 0;
-	if (e->filename[0] != '/')
+	__builtin_memset(&e->cwd_id, 0, sizeof(e->cwd_id));
+	if (e->filename[0] != '/') {
+		read_file_id(&e->cwd_id, BPF_CORE_READ(task, fs, pwd.dentry, d_inode));
 		read_path(e->cwd, &e->cwd_len, BPF_CORE_READ(task, fs, pwd.dentry),
 			  BPF_CORE_READ(task, fs, pwd.mnt));
+	}
 
 	bpf_ringbuf_submit(e, 0);
 	return 0;
@@ -241,6 +255,7 @@ int handle_sock_state(struct trace_event_raw_inet_sock_set_state *ctx)
 {
 	struct connect_event *e;
 	struct task_struct *task;
+	struct taint_mark *mark;
 	__u64 pid_tgid, uid_gid;
 
 	if (ctx->protocol != IPPROTO_TCP || ctx->newstate != TCP_SYN_SENT)
@@ -259,11 +274,13 @@ int handle_sock_state(struct trace_event_raw_inet_sock_set_state *ctx)
 	task     = (struct task_struct *)bpf_get_current_task();
 
 	e->start_ns  = BPF_CORE_READ(task, group_leader, start_boottime);
-	read_file_id(&e->exe_id, task);
+	read_file_id(&e->exe_id, BPF_CORE_READ(task, mm, exe_file, f_inode));
 	e->kind      = EVENT_CONNECT;
 	e->pid       = pid_tgid >> 32;
 	e->uid       = (__u32)uid_gid;
-	e->root_pid  = root_of(e->pid);
+	mark = mark_of(e->pid, e->start_ns);
+	e->root_pid      = mark ? mark->root_pid : 0;
+	e->root_start_ns = mark ? mark->root_start_ns : 0;
 	e->_pad      = 0;
 	e->family    = ctx->family;
 	e->dport     = ctx->dport;

@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -101,31 +102,36 @@ func (processInfoTool) Parameters() map[string]any {
 	}, "pid")
 }
 
-// chainPids returns the pids that may be inspected and those whose direct
-// children may be inspected too. Parents (Ppid) may be inspected, but not
-// their children: the root's parent is often a shell or init, and its
-// children are half the system, unrelated to the chain.
-func chainPids(ch Chain) (inspect, parents map[uint32]bool) {
-	inspect, parents = map[uint32]bool{}, map[uint32]bool{}
-	add := func(p uint32, asParent bool) {
+// chainPids returns the processes that may be inspected, each pid with the
+// start times the sensor saw for it, and those whose direct children may be
+// inspected too. Parents (Ppid) may be inspected, but not their children: the
+// root's parent is often a shell or init, and its children are half the
+// system, unrelated to the chain.
+func chainPids(ch Chain) (inspect, parents map[uint32][]uint64) {
+	inspect, parents = map[uint32][]uint64{}, map[uint32][]uint64{}
+	add := func(p uint32, startNs uint64, asParent bool) {
 		if p == 0 {
 			return
 		}
-		inspect[p] = true
+		var starts []uint64
+		if startNs != 0 {
+			starts = []uint64{startNs}
+		}
+		inspect[p] = append(inspect[p], starts...)
 		if asParent {
-			parents[p] = true
+			parents[p] = append(parents[p], starts...)
 		}
 	}
-	add(ch.ID, true)
+	add(ch.ID, 0, true)
 	for _, a := range ch.Alerts {
-		add(a.Pid, true)
-		add(a.RootPid, true)
-		add(a.Ppid, false)
+		add(a.Pid, a.StartNs, true)
+		add(a.RootPid, a.RootStartNs, true)
+		add(a.Ppid, a.PpidStartNs, false)
 	}
 	return inspect, parents
 }
 
-func (t processInfoTool) Run(_ context.Context, ch Chain, raw json.RawMessage) (string, error) {
+func (t processInfoTool) Run(_ context.Context, ch Chain, raw json.RawMessage) (out string, err error) {
 	var args struct {
 		Pid int64 `json:"pid"`
 	}
@@ -136,72 +142,101 @@ func (t processInfoTool) Run(_ context.Context, ch Chain, raw json.RawMessage) (
 		return "", fmt.Errorf("pid %d out of range", args.Pid)
 	}
 	pid := uint32(args.Pid)
-	dir := filepath.Join(t.procRoot, strconv.FormatUint(uint64(pid), 10))
-
 	inspect, parents := chainPids(ch)
-	status, err := readLimited(filepath.Join(dir, "status"), 8<<10)
-	if errors.Is(err, fs.ErrNotExist) {
-		if inspect[pid] {
+	starts, named := inspect[pid]
+	gone := func() (string, error) {
+		if named {
 			return fmt.Sprintf("process %d is no longer running", pid), nil
 		}
 		return "", fmt.Errorf("pid %d does not belong to the chain", pid)
+	}
+
+	// Everything is read through this directory, which stays tied to the
+	// process: if it exits, reads fail even if the pid is reused meanwhile.
+	dir, err := t.openProc(pid)
+	if errors.Is(err, fs.ErrNotExist) {
+		return gone()
+	}
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		if cerr := dir.Close(); cerr != nil && err == nil {
+			out, err = "", cerr
+		}
+	}()
+	status, err := readLimited(dir, "status", 8<<10)
+	if exited(err) {
+		return gone()
 	}
 	if err != nil {
 		return "", fmt.Errorf("reading status: %w", err)
 	}
 	fields := parseStatus(status)
-	ppid, err := strconv.ParseUint(fields["PPid"], 10, 32)
-	if err != nil {
-		ppid = 0 // unreadable status: only direct membership in the chain counts
-	}
-	if !inspect[pid] && !parents[uint32(ppid)] {
-		return "", fmt.Errorf("pid %d does not belong to the chain", pid)
-	}
 
-	if t.startedAfterAlert(dir, ch, pid) {
-		// Another process now has this pid: nothing about it is disclosed.
-		return fmt.Sprintf("process %d is no longer running (its pid has been reused)", pid), nil
+	if !startedAt(dir, starts) && !t.childOf(fields["PPid"], parents) {
+		// Nothing is disclosed about a process that is not known to be the
+		// one the sensor saw.
+		switch {
+		case !named:
+			return "", fmt.Errorf("pid %d does not belong to the chain", pid)
+		case len(starts) == 0:
+			return "", fmt.Errorf("the alerts do not say when process %d started: it cannot be told apart from another one reusing its pid", pid)
+		default:
+			return fmt.Sprintf("process %d is no longer running (its pid has been reused)", pid), nil
+		}
 	}
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "pid=%d running=yes name=%s state=%s ppid=%s uid=%s\n",
 		pid, fields["Name"], fields["State"], fields["PPid"], firstField(fields["Uid"]))
-	if cmd, err := readLimited(filepath.Join(dir, "cmdline"), 1024); err == nil {
+	if cmd, err := readLimited(dir, "cmdline", 1024); err == nil {
 		fmt.Fprintf(&b, "command=%q\n", strings.TrimSpace(strings.ReplaceAll(string(cmd), "\x00", " ")))
 	} else {
 		fmt.Fprintf(&b, "command unreadable: %v\n", err)
 	}
-	if exe, err := os.Readlink(filepath.Join(dir, "exe")); err == nil {
+	if exe, err := dir.Readlink("exe"); err == nil {
 		fmt.Fprintf(&b, "executable=%s\n", exe)
 	} else {
 		fmt.Fprintf(&b, "executable unreadable (privileges required?): %v\n", err)
 	}
-	if kids, err := readLimited(filepath.Join(dir, "task", strconv.FormatUint(uint64(pid), 10), "children"), 4<<10); err == nil {
+	if kids, err := readLimited(dir, "task/"+strconv.FormatUint(uint64(pid), 10)+"/children", 4<<10); err == nil {
 		fmt.Fprintf(&b, "children=%s\n", strings.TrimSpace(string(kids)))
 	}
 	return b.String(), nil
 }
 
-// userHZ is the unit of the start time in /proc/<pid>/stat (USER_HZ).
-const userHZ = 100
+func (t processInfoTool) openProc(pid uint32) (*os.Root, error) {
+	return os.OpenRoot(filepath.Join(t.procRoot, strconv.FormatUint(uint64(pid), 10)))
+}
 
-// reuseSlack absorbs the one-second resolution of btime.
-const reuseSlack = 2 * time.Second
+// exited reports whether err means that the process ended while being read.
+func exited(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH)
+}
 
-// startedAfterAlert reports whether the process now holding pid started after
-// an alert about that pid, so it cannot be the one the alert describes. It is
-// false when the times cannot be read.
-func (t processInfoTool) startedAfterAlert(dir string, ch Chain, pid uint32) bool {
-	var seen time.Time
-	for _, a := range ch.Alerts {
-		if (a.Pid == pid || a.RootPid == pid) && !a.Time.IsZero() && (seen.IsZero() || a.Time.Before(seen)) {
-			seen = a.Time
-		}
-	}
-	if seen.IsZero() {
+// childOf reports whether ppid is one of parents, and still the same process.
+func (t processInfoTool) childOf(ppid string, parents map[uint32][]uint64) bool {
+	pid, err := strconv.ParseUint(ppid, 10, 32)
+	if err != nil || len(parents[uint32(pid)]) == 0 {
 		return false
 	}
-	stat, err := readLimited(filepath.Join(dir, "stat"), 4<<10)
+	dir, err := t.openProc(uint32(pid))
+	if err != nil {
+		return false
+	}
+	defer dir.Close()
+	return startedAt(dir, parents[uint32(pid)])
+}
+
+// nsPerTick is the unit of the start time in /proc/<pid>/stat (1/USER_HZ), which
+// counts from boot like the nanoseconds the sensor reports.
+const nsPerTick = uint64(time.Second / 100)
+
+// startedAt reports whether the process of a /proc directory started at one of
+// the given times. It is false when its start cannot be read.
+func startedAt(dir *os.Root, starts []uint64) bool {
+	stat, err := readLimited(dir, "stat", 4<<10)
 	if err != nil {
 		return false
 	}
@@ -210,25 +245,11 @@ func (t processInfoTool) startedAfterAlert(dir string, ch Chain, pid uint32) boo
 	if len(f) < 20 {
 		return false
 	}
-	ticks, err := strconv.ParseInt(f[19], 10, 64) // field 22: starttime
+	ticks, err := strconv.ParseUint(f[19], 10, 64) // field 22: starttime
 	if err != nil {
 		return false
 	}
-	boot, err := readLimited(filepath.Join(t.procRoot, "stat"), 1<<20)
-	if err != nil {
-		return false
-	}
-	for _, line := range strings.Split(string(boot), "\n") {
-		if v, ok := strings.CutPrefix(line, "btime "); ok {
-			sec, err := strconv.ParseInt(v, 10, 64)
-			if err != nil {
-				return false
-			}
-			started := time.Unix(sec, 0).Add(time.Duration(ticks) * time.Second / userHZ)
-			return started.After(seen.Add(reuseSlack))
-		}
-	}
-	return false
+	return slices.ContainsFunc(starts, func(ns uint64) bool { return ns/nsPerTick == ticks })
 }
 
 func parseStatus(b []byte) map[string]string {
@@ -249,8 +270,8 @@ func firstField(s string) string {
 	return s
 }
 
-func readLimited(path string, max int64) (b []byte, err error) {
-	f, err := os.Open(path)
+func readLimited(dir *os.Root, name string, max int64) (b []byte, err error) {
+	f, err := dir.Open(name)
 	if err != nil {
 		return nil, err
 	}

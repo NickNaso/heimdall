@@ -413,7 +413,7 @@ type fakeTainter struct {
 	err  error
 }
 
-func (f *fakeTainter) Taint(pid uint32) error {
+func (f *fakeTainter) Taint(pid uint32, _ uint64) error {
 	f.pids = append(f.pids, pid)
 	return f.err
 }

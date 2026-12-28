@@ -141,6 +141,12 @@ type Alert struct {
 	Dest     string    `json:"dest,omitempty"`      // ip:port for novel_connect
 	RootPath string    `json:"root_path,omitempty"` // root's executable, when correlated
 	Message  string    `json:"message"`
+
+	// Start of pid, ppid and root_pid, in nanoseconds since boot: with the pid
+	// they identify a process even after the pid is reused. 0 when unknown.
+	StartNs     uint64 `json:"start_ns,omitempty"`
+	PpidStartNs uint64 `json:"ppid_start_ns,omitempty"`
+	RootStartNs uint64 `json:"root_start_ns,omitempty"`
 }
 
 // ChainID identifies the process chain the alert belongs to: the root when
@@ -151,4 +157,12 @@ func (a *Alert) ChainID() uint32 {
 		return a.RootPid
 	}
 	return a.Pid
+}
+
+// ChainStartNs is the start of the process ChainID names, 0 when unknown.
+func (a *Alert) ChainStartNs() uint64 {
+	if a.RootPid != 0 {
+		return a.RootStartNs
+	}
+	return a.StartNs
 }

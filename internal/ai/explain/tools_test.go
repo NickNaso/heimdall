@@ -27,7 +27,8 @@ func pidArgs(pid uint32) string { return `{"pid":` + strconv.FormatUint(uint64(p
 
 func chainWithPath(path string) Chain {
 	return Chain{ID: rootPid, MaxScore: 4, Alerts: []alert.Alert{
-		{Kind: alert.NovelExec, Score: 4, Pid: rootPid, Ppid: 1, Path: path},
+		{Kind: alert.NovelExec, Score: 4, Pid: rootPid, Ppid: 1, Path: path,
+			StartNs: fakeStart(rootPid), PpidStartNs: fakeStart(1)},
 	}}
 }
 
@@ -127,6 +128,18 @@ func TestFileInfoDoesNotFollowSymlink(t *testing.T) {
 	}
 }
 
+// fakeStart is when a process of fakeProc started, as the sensor reports it.
+func fakeStart(pid uint32) uint64 { return uint64(pid)*nsPerTick + 7 }
+
+// writeStat writes /proc/<pid>/stat for a process with that start.
+func writeStat(t *testing.T, root string, pid uint32, startNs uint64) {
+	t.Helper()
+	stat := itoa(pid) + " (a) b) S" + strings.Repeat(" 0", 18) + " " + strconv.FormatUint(startNs/nsPerTick, 10) + " 0\n"
+	if err := os.WriteFile(filepath.Join(root, itoa(pid), "stat"), []byte(stat), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // fakeProc builds a minimal /proc in a temporary directory.
 func fakeProc(t *testing.T, procs map[uint32]uint32) string {
 	t.Helper()
@@ -143,6 +156,7 @@ func fakeProc(t *testing.T, procs map[uint32]uint32) string {
 		if err := os.WriteFile(filepath.Join(dir, "cmdline"), []byte("curl\x00-s\x00http://x\x00"), 0o644); err != nil {
 			t.Fatal(err)
 		}
+		writeStat(t, root, pid, fakeStart(pid))
 	}
 	return root
 }
@@ -173,7 +187,8 @@ func TestProcessInfoAllowsParentButNotItsChildren(t *testing.T) {
 	const parentPid uint32 = 1200 // the shell that launched the root
 	root := fakeProc(t, map[uint32]uint32{parentPid: 1, rootPid: parentPid, unrelatedPid: parentPid})
 	tool := processInfoTool{procRoot: root}
-	ch := Chain{ID: rootPid, Alerts: []alert.Alert{{Kind: alert.NovelExec, Pid: rootPid, Ppid: parentPid}}}
+	ch := Chain{ID: rootPid, Alerts: []alert.Alert{{Kind: alert.NovelExec, Pid: rootPid, Ppid: parentPid,
+		StartNs: fakeStart(rootPid), PpidStartNs: fakeStart(parentPid)}}}
 	if _, err := runTool(t, tool, ch, pidArgs(parentPid)); err != nil {
 		t.Fatalf("the root's parent is named in the chain and must be inspectable: %v", err)
 	}
@@ -224,5 +239,64 @@ func TestToolsByName(t *testing.T) {
 	}
 	if _, err := ToolsByName([]string{"shell"}); err == nil {
 		t.Fatal("unknown tool: want an error")
+	}
+}
+
+// Nothing about a process that reuses a pid of the chain may reach the model,
+// whether the pid is named as a process, as a root or only as a parent, and
+// however soon after the alert it was reused.
+func TestProcessInfoDoesNotDiscloseReusedPids(t *testing.T) {
+	const parentPid uint32 = 1200
+	ch := Chain{ID: rootPid, Alerts: []alert.Alert{
+		{Kind: alert.NovelExec, Pid: rootPid, Ppid: parentPid, StartNs: fakeStart(rootPid), PpidStartNs: fakeStart(parentPid)},
+		{Kind: alert.NovelConnect, Pid: childPid, RootPid: rootPid, StartNs: fakeStart(childPid), RootStartNs: fakeStart(rootPid)},
+	}}
+	for _, pid := range []uint32{parentPid, rootPid, childPid} {
+		root := fakeProc(t, map[uint32]uint32{pid: 1})
+		tool := processInfoTool{procRoot: root}
+		if out, err := runTool(t, tool, ch, pidArgs(pid)); err != nil || !strings.Contains(out, "running=yes") {
+			t.Errorf("pid %d, same process: got %q err=%v", pid, out, err)
+		}
+		writeStat(t, root, pid, fakeStart(pid)+nsPerTick)
+		if out, err := runTool(t, tool, ch, pidArgs(pid)); err != nil || !strings.Contains(out, "reused") || strings.Contains(out, "curl") {
+			t.Errorf("pid %d, reused: got %q err=%v", pid, out, err)
+		}
+	}
+}
+
+func TestProcessInfoRejectsChildrenOfAReusedPid(t *testing.T) {
+	root := fakeProc(t, map[uint32]uint32{rootPid: 1, childPid: rootPid})
+	writeStat(t, root, rootPid, fakeStart(rootPid)+nsPerTick)
+	if out, err := runTool(t, processInfoTool{procRoot: root}, chainWithPath("/tmp/p"), pidArgs(childPid)); err == nil {
+		t.Fatalf("a child of the replacement does not belong to the chain, got %q", out)
+	}
+}
+
+func TestProcessInfoNeedsAStartTime(t *testing.T) {
+	root := fakeProc(t, map[uint32]uint32{rootPid: 1})
+	ch := Chain{ID: rootPid, Alerts: []alert.Alert{{Kind: alert.NovelExec, Pid: rootPid}}}
+	if out, err := runTool(t, processInfoTool{procRoot: root}, ch, pidArgs(rootPid)); err == nil {
+		t.Fatalf("an unverifiable process must not be disclosed, got %q", out)
+	}
+}
+
+// The real /proc agrees with the format of fakeProc.
+func TestStartedAtReadsProc(t *testing.T) {
+	dir, err := os.OpenRoot("/proc/self")
+	if err != nil {
+		t.Skip("no /proc here")
+	}
+	defer dir.Close()
+	stat, err := readLimited(dir, "stat", 4<<10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := strings.Fields(string(stat[strings.LastIndexByte(string(stat), ')')+1:]))
+	ticks, err := strconv.ParseUint(f[19], 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !startedAt(dir, []uint64{1, ticks*nsPerTick + 3}) || startedAt(dir, []uint64{(ticks + 1) * nsPerTick}) || startedAt(dir, nil) {
+		t.Fatal("start time not recognized")
 	}
 }

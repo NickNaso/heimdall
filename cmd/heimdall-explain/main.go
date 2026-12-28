@@ -118,6 +118,44 @@ func main() {
 // maxPending bounds the closed chains waiting for a diagnosis.
 const maxPending = 1024
 
+// jobQueue holds the closed chains waiting for the worker, so that a burst of
+// them is not lost while a diagnosis runs. sensor_degraded reports go first and
+// have room of their own: each is raised only once, so a queue full of chains
+// must not cost one.
+type jobQueue struct {
+	degraded, chains []explain.Chain
+	lossless         bool // the input waits while the queue is full: nothing is dropped
+}
+
+// push queues the closed chains and returns how many found no room.
+func (q *jobQueue) push(closed []explain.Chain) (dropped int) {
+	for _, ch := range closed {
+		dst := &q.chains
+		if ch.ID == 0 {
+			dst = &q.degraded
+		}
+		if len(*dst) >= maxPending && !q.lossless {
+			dropped++
+			continue
+		}
+		*dst = append(*dst, ch)
+	}
+	return dropped
+}
+
+func (q *jobQueue) full() bool { return len(q.degraded)+len(q.chains) >= maxPending }
+
+// next returns the queue to serve first, nil when there is nothing to do.
+func (q *jobQueue) next() *[]explain.Chain {
+	switch {
+	case len(q.degraded) > 0:
+		return &q.degraded
+	case len(q.chains) > 0:
+		return &q.chains
+	}
+	return nil
+}
+
 type counters struct {
 	malformed     atomic.Uint64
 	droppedAlerts atomic.Uint64
@@ -173,7 +211,9 @@ func run(cfg config) error {
 				cnt.malformed.Add(1)
 				continue
 			}
-			if fromFile {
+			// sensor_degraded is raised only once, so it waits too: only for the
+			// grouping loop, which never waits for a diagnosis.
+			if fromFile || a.Kind == alert.SensorDegraded {
 				select {
 				case alerts <- a:
 				case <-ctx.Done():
@@ -210,16 +250,9 @@ func run(cfg config) error {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 
-	// Closed chains wait here for the worker, so that a burst of them is not
-	// lost while a diagnosis runs. Bounded: the excess is counted.
-	var pending []explain.Chain
-	enqueue := func(chains []explain.Chain) {
-		room := max(maxPending-len(pending), 0)
-		if len(chains) > room {
-			cnt.droppedChains.Add(uint64(len(chains) - room))
-			chains = chains[:room]
-		}
-		pending = append(pending, chains...)
+	pending := jobQueue{lossless: fromFile}
+	enqueue := func(closed []explain.Chain) {
+		cnt.droppedChains.Add(uint64(pending.push(closed)))
 	}
 
 	var inputErr error
@@ -227,22 +260,34 @@ loop:
 	for {
 		var send chan<- explain.Chain // nil, never ready, with nothing pending
 		var next explain.Chain
-		if len(pending) > 0 {
-			send, next = jobs, pending[0]
+		queue := pending.next()
+		if queue != nil {
+			send, next = jobs, (*queue)[0]
+		}
+		recv := alerts
+		if fromFile && pending.full() {
+			recv = nil // a file can wait for the diagnoses
 		}
 		select {
 		case <-ctx.Done():
 			break loop
 		case send <- next:
-			pending = pending[1:]
-		case a, ok := <-alerts:
+			*queue = (*queue)[1:]
+		case a, ok := <-recv:
 			if !ok {
 				inputErr = <-readErr
 				break loop
 			}
+			if fromFile {
+				enqueue(col.MakeRoom(a))
+			}
 			col.Add(a, time.Now())
 		case now := <-tick.C:
-			enqueue(col.Ready(now))
+			// How fast a file is read says nothing about when its chains went
+			// quiet: they close at the end, or to make room.
+			if !fromFile {
+				enqueue(col.Ready(now))
+			}
 		}
 	}
 	// End of input: chains still open are explained anyway. On an explicit
@@ -250,9 +295,10 @@ loop:
 	if ctx.Err() == nil {
 		enqueue(col.Drain())
 	drain:
-		for _, ch := range pending {
+		for queue := pending.next(); queue != nil; queue = pending.next() {
 			select {
-			case jobs <- ch:
+			case jobs <- (*queue)[0]:
+				*queue = (*queue)[1:]
 			case <-ctx.Done():
 				break drain
 			}
