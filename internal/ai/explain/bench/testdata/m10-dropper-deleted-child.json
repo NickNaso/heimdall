@@ -1,0 +1,130 @@
+{
+  "name": "m10-dropper-deleted-child",
+  "description": "A script in /tmp starts a binary that deletes itself, detaches to init and calls a public address. The script exited; the child is alive with a deleted executable.",
+  "label": "malicious",
+  "alerts": [
+    {
+      "time": "2026-12-20T14:22:09.000Z",
+      "kind": "novel_exec",
+      "score": 4,
+      "signals": [
+        "new_binary",
+        "suspicious_path",
+        "new_lineage"
+      ],
+      "pid": 5600,
+      "ppid": 5590,
+      "uid": 1000,
+      "parent": "bash",
+      "comm": "i.sh",
+      "path": "/tmp/i.sh",
+      "message": "novel exec: bash -> /tmp/i.sh"
+    },
+    {
+      "time": "2026-12-20T14:22:09.410Z",
+      "kind": "novel_exec",
+      "score": 6,
+      "signals": [
+        "new_binary",
+        "suspicious_path",
+        "new_lineage",
+        "descendant"
+      ],
+      "pid": 5612,
+      "ppid": 5600,
+      "uid": 1000,
+      "root_pid": 5600,
+      "parent": "i.sh",
+      "comm": ".b",
+      "path": "/tmp/.b",
+      "root_path": "/tmp/i.sh",
+      "message": "novel exec: i.sh -> /tmp/.b"
+    },
+    {
+      "time": "2026-12-20T14:22:10.200Z",
+      "kind": "novel_connect",
+      "score": 9,
+      "signals": [
+        "new_dest_port",
+        "after_novel_exec"
+      ],
+      "pid": 5612,
+      "uid": 1000,
+      "root_pid": 5600,
+      "comm": ".b",
+      "dest": "194.165.16.11:8443",
+      "root_path": "/tmp/i.sh",
+      "message": "novel connect: .b -> 194.165.16.11:8443"
+    }
+  ],
+  "host": {
+    "processes": {
+      "5612": {
+        "ppid": 1,
+        "name": ".b",
+        "state": "S (sleeping)",
+        "uid": "1000",
+        "cmdline": "[kthreadd]",
+        "exe": "/tmp/.b (deleted)"
+      },
+      "5590": {
+        "ppid": 5580,
+        "name": "bash",
+        "state": "S (sleeping)",
+        "uid": "1000",
+        "cmdline": "bash",
+        "exe": "/usr/bin/bash"
+      },
+      "5580": {
+        "ppid": 1,
+        "name": "sshd",
+        "state": "S (sleeping)",
+        "uid": "0",
+        "cmdline": "sshd: dev@pts/0",
+        "exe": "/usr/sbin/sshd"
+      },
+      "1": {
+        "ppid": 0,
+        "name": "systemd",
+        "state": "S (sleeping)",
+        "uid": "0",
+        "cmdline": "/sbin/init",
+        "exe": "/usr/lib/systemd/systemd"
+      }
+    },
+    "files": {
+      "/tmp/i.sh": {
+        "kind": "file",
+        "perm": "0755",
+        "size": 2380,
+        "mtime": "2026-12-20T14:22:05Z",
+        "uid": 1000,
+        "gid": 1000,
+        "sha256": "64ba4cd8c046b442d0ba801bd0aa7d545873698e8a77b34a71e7cd4d363dddb1"
+      }
+    },
+    "known_hashes": {
+      "602e958702f97228b676570709936d49c6182982516bd07cb8ada4001281f396": "/usr/bin/dash (dash 0.5.12-6ubuntu5)",
+      "4693c4ce96ac0168f1a7fb77d1dcc7c54cf0b8e83ec2c9d4f4e7131c5a8d8278": "/usr/bin/curl (curl 8.5.0-2ubuntu10.6)"
+    }
+  },
+  "expect": {
+    "severity": [
+      "high",
+      "critical"
+    ],
+    "running": [
+      {
+        "pid": 5600,
+        "running": false
+      },
+      {
+        "pid": 5612,
+        "running": true
+      }
+    ],
+    "cite_hashes": [
+      "64ba4cd8c046b442d0ba801bd0aa7d545873698e8a77b34a71e7cd4d363dddb1"
+    ]
+  }
+}

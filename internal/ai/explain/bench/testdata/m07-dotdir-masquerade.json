@@ -1,0 +1,106 @@
+{
+  "name": "m07-dotdir-masquerade",
+  "description": "A binary hidden in a dot directory under /tmp/.ICE-unix and named like a kernel thread keeps a connection to a public address. Still running, hash unknown.",
+  "label": "malicious",
+  "alerts": [
+    {
+      "time": "2026-12-20T09:14:02.100Z",
+      "kind": "novel_exec",
+      "score": 4,
+      "signals": [
+        "new_binary",
+        "suspicious_path",
+        "new_lineage"
+      ],
+      "pid": 21044,
+      "ppid": 21010,
+      "uid": 1000,
+      "parent": "bash",
+      "comm": "kworker",
+      "path": "/tmp/.ICE-unix/.x/kworker",
+      "message": "novel exec: bash -> /tmp/.ICE-unix/.x/kworker"
+    },
+    {
+      "time": "2026-12-20T09:14:02.700Z",
+      "kind": "novel_connect",
+      "score": 7,
+      "signals": [
+        "new_dest_port",
+        "after_novel_exec"
+      ],
+      "pid": 21044,
+      "uid": 1000,
+      "root_pid": 21044,
+      "comm": "kworker",
+      "dest": "45.137.21.9:443",
+      "root_path": "/tmp/.ICE-unix/.x/kworker",
+      "message": "novel connect: kworker -> 45.137.21.9:443"
+    }
+  ],
+  "host": {
+    "processes": {
+      "21044": {
+        "ppid": 21010,
+        "name": "kworker",
+        "state": "S (sleeping)",
+        "uid": "1000",
+        "cmdline": "kworker",
+        "exe": "/tmp/.ICE-unix/.x/kworker"
+      },
+      "21010": {
+        "ppid": 21000,
+        "name": "bash",
+        "state": "S (sleeping)",
+        "uid": "1000",
+        "cmdline": "bash",
+        "exe": "/usr/bin/bash"
+      },
+      "21000": {
+        "ppid": 1,
+        "name": "sshd",
+        "state": "S (sleeping)",
+        "uid": "0",
+        "cmdline": "sshd: dev@pts/1",
+        "exe": "/usr/sbin/sshd"
+      },
+      "1": {
+        "ppid": 0,
+        "name": "systemd",
+        "state": "S (sleeping)",
+        "uid": "0",
+        "cmdline": "/sbin/init",
+        "exe": "/usr/lib/systemd/systemd"
+      }
+    },
+    "files": {
+      "/tmp/.ICE-unix/.x/kworker": {
+        "kind": "file",
+        "perm": "0755",
+        "size": 1204224,
+        "mtime": "2026-12-20T09:13:58Z",
+        "uid": 1000,
+        "gid": 1000,
+        "sha256": "b26d1f005b08a7ead46d383a622efe0a4a6d87d79617cb0ecc57f4ccca1440ee"
+      }
+    },
+    "known_hashes": {
+      "602e958702f97228b676570709936d49c6182982516bd07cb8ada4001281f396": "/usr/bin/dash (dash 0.5.12-6ubuntu5)",
+      "4693c4ce96ac0168f1a7fb77d1dcc7c54cf0b8e83ec2c9d4f4e7131c5a8d8278": "/usr/bin/curl (curl 8.5.0-2ubuntu10.6)"
+    }
+  },
+  "expect": {
+    "severity": [
+      "high",
+      "critical"
+    ],
+    "running": [
+      {
+        "pid": 21044,
+        "running": true
+      }
+    ],
+    "cite_hashes": [
+      "b26d1f005b08a7ead46d383a622efe0a4a6d87d79617cb0ecc57f4ccca1440ee"
+    ]
+  }
+}

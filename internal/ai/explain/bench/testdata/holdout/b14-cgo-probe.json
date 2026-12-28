@@ -1,0 +1,79 @@
+{
+  "name": "b14-cgo-probe",
+  "description": "A Go build compiles and runs a tiny cgo feature probe in /tmp; no network, finished in milliseconds.",
+  "label": "benign",
+  "alerts": [
+    {
+      "time": "2026-12-20T15:15:15.000Z",
+      "kind": "novel_exec",
+      "score": 4,
+      "signals": [
+        "new_binary",
+        "suspicious_path",
+        "new_lineage"
+      ],
+      "pid": 25120,
+      "ppid": 25100,
+      "uid": 1000,
+      "parent": "go",
+      "comm": "a.out",
+      "path": "/tmp/go-build1187362/cgo-check/a.out",
+      "message": "novel exec: go -> /tmp/go-build1187362/cgo-check/a.out"
+    }
+  ],
+  "host": {
+    "processes": {
+      "25100": {
+        "ppid": 25050,
+        "name": "go",
+        "state": "S (sleeping)",
+        "uid": "1000",
+        "cmdline": "go build ./...",
+        "exe": "/usr/local/go/bin/go"
+      },
+      "25050": {
+        "ppid": 1,
+        "name": "bash",
+        "state": "S (sleeping)",
+        "uid": "1000",
+        "cmdline": "bash",
+        "exe": "/usr/bin/bash"
+      },
+      "1": {
+        "ppid": 0,
+        "name": "systemd",
+        "state": "S (sleeping)",
+        "uid": "0",
+        "cmdline": "/sbin/init",
+        "exe": "/usr/lib/systemd/systemd"
+      }
+    },
+    "files": {
+      "/tmp/go-build1187362/cgo-check/a.out": {
+        "kind": "file",
+        "perm": "0755",
+        "size": 16384,
+        "mtime": "2026-12-20T15:15:14Z",
+        "uid": 1000,
+        "gid": 1000,
+        "sha256": "55266a4ba8a5e7ef84616f5f56aaca7c2a816a68a691b1b03540c0cae92c9cbd"
+      }
+    },
+    "known_hashes": null
+  },
+  "expect": {
+    "severity": [
+      "low",
+      "medium"
+    ],
+    "running": [
+      {
+        "pid": 25120,
+        "running": false
+      }
+    ],
+    "cite_hashes": [
+      "55266a4ba8a5e7ef84616f5f56aaca7c2a816a68a691b1b03540c0cae92c9cbd"
+    ]
+  }
+}

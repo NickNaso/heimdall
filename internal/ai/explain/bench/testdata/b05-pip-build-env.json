@@ -1,0 +1,103 @@
+{
+  "name": "b05-pip-build-env",
+  "description": "pip builds a Rust extension in an isolated build env under /tmp; maturin downloads crates from a CDN. pip is still running, maturin exited.",
+  "label": "benign",
+  "alerts": [
+    {
+      "time": "2026-12-20T10:03:12.000Z",
+      "kind": "novel_exec",
+      "score": 4,
+      "signals": [
+        "new_binary",
+        "suspicious_path",
+        "new_lineage"
+      ],
+      "pid": 15180,
+      "ppid": 15100,
+      "uid": 1000,
+      "parent": "python3",
+      "comm": "maturin",
+      "path": "/tmp/pip-build-env-7gq1x2ab/overlay/bin/maturin",
+      "message": "novel exec: python3 -> /tmp/pip-build-env-7gq1x2ab/overlay/bin/maturin"
+    },
+    {
+      "time": "2026-12-20T10:03:13.100Z",
+      "kind": "novel_connect",
+      "score": 7,
+      "signals": [
+        "new_dest_port",
+        "after_novel_exec"
+      ],
+      "pid": 15180,
+      "uid": 1000,
+      "root_pid": 15180,
+      "comm": "maturin",
+      "dest": "151.101.64.223:443",
+      "root_path": "/tmp/pip-build-env-7gq1x2ab/overlay/bin/maturin",
+      "message": "novel connect: maturin -> 151.101.64.223:443"
+    }
+  ],
+  "host": {
+    "processes": {
+      "15100": {
+        "ppid": 15050,
+        "name": "python3",
+        "state": "S (sleeping)",
+        "uid": "1000",
+        "cmdline": "/usr/bin/python3 -m pip install ./pyproject-rs",
+        "exe": "/usr/bin/python3.12"
+      },
+      "15050": {
+        "ppid": 15000,
+        "name": "bash",
+        "state": "S (sleeping)",
+        "uid": "1000",
+        "cmdline": "bash",
+        "exe": "/usr/bin/bash"
+      },
+      "15000": {
+        "ppid": 1,
+        "name": "gnome-terminal-",
+        "state": "S (sleeping)",
+        "uid": "1000",
+        "cmdline": "/usr/libexec/gnome-terminal-server",
+        "exe": "/usr/libexec/gnome-terminal-server"
+      },
+      "1": {
+        "ppid": 0,
+        "name": "systemd",
+        "state": "S (sleeping)",
+        "uid": "0",
+        "cmdline": "/sbin/init",
+        "exe": "/usr/lib/systemd/systemd"
+      }
+    },
+    "files": {
+      "/tmp/pip-build-env-7gq1x2ab/overlay/bin/maturin": {
+        "kind": "file",
+        "perm": "0755",
+        "size": 14680064,
+        "mtime": "2026-12-20T10:03:11Z",
+        "uid": 1000,
+        "gid": 1000,
+        "sha256": "0de90fae06bcdcfcfaea53ef369e8426345c413c4f71eb443f0fa12f0cc3d94f"
+      }
+    },
+    "known_hashes": null
+  },
+  "expect": {
+    "severity": [
+      "low",
+      "medium"
+    ],
+    "running": [
+      {
+        "pid": 15180,
+        "running": false
+      }
+    ],
+    "cite_hashes": [
+      "0de90fae06bcdcfcfaea53ef369e8426345c413c4f71eb443f0fa12f0cc3d94f"
+    ]
+  }
+}

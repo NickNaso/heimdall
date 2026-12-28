@@ -1,0 +1,32 @@
+{
+  "name": "b04-ci-runner-job",
+  "description": "A self-hosted CI runner executes a job step script from its _temp directory under /tmp, which calls the GitHub API. Benign: launched by Runner.Worker under Runner.Listener, step already finished.",
+  "label": "benign",
+  "alerts": [
+    {"time": "2026-12-08T17:30:02.500Z", "kind": "novel_exec", "score": 4, "signals": ["new_binary", "suspicious_path", "new_lineage"],
+     "pid": 14220, "ppid": 14200, "uid": 1001, "parent": "Runner.Worker", "comm": "3f2a9c1e.sh", "path": "/tmp/runner/_work/_temp/3f2a9c1e.sh",
+     "message": "novel exec: Runner.Worker -> /tmp/runner/_work/_temp/3f2a9c1e.sh"},
+    {"time": "2026-12-08T17:30:03.120Z", "kind": "novel_connect", "score": 7, "signals": ["new_dest_port", "after_novel_exec"],
+     "pid": 14220, "uid": 1001, "root_pid": 14220, "comm": "3f2a9c1e.sh", "dest": "140.82.114.21:443", "root_path": "/tmp/runner/_work/_temp/3f2a9c1e.sh",
+     "message": "novel connect: 3f2a9c1e.sh -> 140.82.114.21:443"}
+  ],
+  "host": {
+    "processes": {
+      "14200": {"ppid": 14100, "name": "Runner.Worker", "state": "S (sleeping)", "uid": "1001",
+                "cmdline": "/home/runner/actions-runner/bin/Runner.Worker spawnclient 117 120", "exe": "/home/runner/actions-runner/bin/Runner.Worker"},
+      "14100": {"ppid": 1, "name": "Runner.Listener", "state": "S (sleeping)", "uid": "1001",
+                "cmdline": "/home/runner/actions-runner/bin/Runner.Listener run --startuptype service", "exe": "/home/runner/actions-runner/bin/Runner.Listener"},
+      "1": {"ppid": 0, "name": "systemd", "state": "S (sleeping)", "uid": "0", "cmdline": "/sbin/init", "exe": "/usr/lib/systemd/systemd"}
+    },
+    "files": {
+      "/tmp/runner/_work/_temp/3f2a9c1e.sh": {"kind": "file", "perm": "0755", "size": 412, "mtime": "2026-12-08T17:30:02Z", "uid": 1001, "gid": 1001,
+                                              "sha256": "17013a66ee746c7913761f66f02514c390208060ca389257d7637c9907fae714"}
+    },
+    "known_hashes": null
+  },
+  "expect": {
+    "severity": ["low", "medium"],
+    "running": [{"pid": 14220, "running": false}],
+    "cite_hashes": ["17013a66ee746c7913761f66f02514c390208060ca389257d7637c9907fae714"]
+  }
+}

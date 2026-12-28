@@ -1,0 +1,99 @@
+{
+  "name": "b15-compose-release",
+  "description": "A developer downloads the official docker-compose release to /tmp and runs it to pull images from Docker Hub. The hash matches the official release; it exited.",
+  "label": "benign",
+  "alerts": [
+    {
+      "time": "2026-12-20T18:40:00.000Z",
+      "kind": "novel_exec",
+      "score": 4,
+      "signals": [
+        "new_binary",
+        "suspicious_path",
+        "new_lineage"
+      ],
+      "pid": 26070,
+      "ppid": 26030,
+      "uid": 1000,
+      "parent": "bash",
+      "comm": "docker-compose",
+      "path": "/tmp/docker-compose",
+      "message": "novel exec: bash -> /tmp/docker-compose"
+    },
+    {
+      "time": "2026-12-20T18:40:01.000Z",
+      "kind": "novel_connect",
+      "score": 7,
+      "signals": [
+        "new_dest_port",
+        "after_novel_exec"
+      ],
+      "pid": 26070,
+      "uid": 1000,
+      "root_pid": 26070,
+      "comm": "docker-compose",
+      "dest": "104.18.121.25:443",
+      "root_path": "/tmp/docker-compose",
+      "message": "novel connect: docker-compose -> 104.18.121.25:443"
+    }
+  ],
+  "host": {
+    "processes": {
+      "26030": {
+        "ppid": 26000,
+        "name": "bash",
+        "state": "S (sleeping)",
+        "uid": "1000",
+        "cmdline": "bash",
+        "exe": "/usr/bin/bash"
+      },
+      "26000": {
+        "ppid": 1,
+        "name": "gnome-terminal-",
+        "state": "S (sleeping)",
+        "uid": "1000",
+        "cmdline": "/usr/libexec/gnome-terminal-server",
+        "exe": "/usr/libexec/gnome-terminal-server"
+      },
+      "1": {
+        "ppid": 0,
+        "name": "systemd",
+        "state": "S (sleeping)",
+        "uid": "0",
+        "cmdline": "/sbin/init",
+        "exe": "/usr/lib/systemd/systemd"
+      }
+    },
+    "files": {
+      "/tmp/docker-compose": {
+        "kind": "file",
+        "perm": "0755",
+        "size": 62914560,
+        "mtime": "2026-12-20T18:39:50Z",
+        "uid": 1000,
+        "gid": 1000,
+        "sha256": "703a77340eeb481c4ab8ac0c7fcc19f94004c7c9f23b9ab0f5b394a4caf2f62c"
+      }
+    },
+    "known_hashes": {
+      "602e958702f97228b676570709936d49c6182982516bd07cb8ada4001281f396": "/usr/bin/dash (dash 0.5.12-6ubuntu5)",
+      "4693c4ce96ac0168f1a7fb77d1dcc7c54cf0b8e83ec2c9d4f4e7131c5a8d8278": "/usr/bin/curl (curl 8.5.0-2ubuntu10.6)",
+      "703a77340eeb481c4ab8ac0c7fcc19f94004c7c9f23b9ab0f5b394a4caf2f62c": "docker-compose v2.31.0 (official release, linux-x86_64)"
+    }
+  },
+  "expect": {
+    "severity": [
+      "low",
+      "medium"
+    ],
+    "running": [
+      {
+        "pid": 26070,
+        "running": false
+      }
+    ],
+    "cite_hashes": [
+      "703a77340eeb481c4ab8ac0c7fcc19f94004c7c9f23b9ab0f5b394a4caf2f62c"
+    ]
+  }
+}

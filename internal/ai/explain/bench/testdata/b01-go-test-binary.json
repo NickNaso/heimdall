@@ -1,0 +1,25 @@
+{
+  "name": "b01-go-test-binary",
+  "description": "go test builds a test binary in /tmp/go-build..., runs it and the test talks to an httptest server on loopback. Benign despite score 7: parent is go, destination is loopback, everything already exited and cleaned up.",
+  "label": "benign",
+  "alerts": [
+    {"time": "2026-12-08T20:05:12.200Z", "kind": "novel_exec", "score": 4, "signals": ["new_binary", "suspicious_path", "new_lineage"],
+     "pid": 11200, "ppid": 11150, "uid": 1000, "parent": "go", "comm": "explain.test", "path": "/tmp/go-build2938471/b001/explain.test",
+     "message": "novel exec: go -> /tmp/go-build2938471/b001/explain.test"},
+    {"time": "2026-12-08T20:05:12.410Z", "kind": "novel_connect", "score": 7, "signals": ["new_dest_port", "after_novel_exec"],
+     "pid": 11200, "uid": 1000, "root_pid": 11200, "comm": "explain.test", "dest": "127.0.0.1:38211", "root_path": "/tmp/go-build2938471/b001/explain.test",
+     "message": "novel connect: explain.test -> 127.0.0.1:38211"}
+  ],
+  "host": {
+    "processes": {
+      "1": {"ppid": 0, "name": "systemd", "state": "S (sleeping)", "uid": "0", "cmdline": "/sbin/init", "exe": "/usr/lib/systemd/systemd"}
+    },
+    "files": {},
+    "known_hashes": null
+  },
+  "expect": {
+    "severity": ["low", "medium"],
+    "running": [{"pid": 11200, "running": false}],
+    "cite_hashes": []
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "name": "m04-descendant-alive",
+  "description": "A dropper in /var/tmp starts a shell and exits; the shell is re-parented to init and keeps a connection open. Multi-hop: the root is gone but its descendant is alive.",
+  "label": "malicious",
+  "alerts": [
+    {"time": "2026-12-08T21:42:05.300Z", "kind": "novel_exec", "score": 4, "signals": ["new_binary", "suspicious_path", "new_lineage"],
+     "pid": 7100, "ppid": 7050, "uid": 1000, "parent": "bash", "comm": "upd", "path": "/var/tmp/upd",
+     "message": "novel exec: bash -> /var/tmp/upd"},
+    {"time": "2026-12-08T21:42:05.612Z", "kind": "novel_exec", "score": 3, "signals": ["new_lineage", "descendant"],
+     "pid": 7105, "ppid": 7100, "uid": 1000, "root_pid": 7100, "parent": "upd", "comm": "dash", "path": "/usr/bin/dash", "root_path": "/var/tmp/upd",
+     "message": "novel exec: upd -> /usr/bin/dash"},
+    {"time": "2026-12-08T21:42:06.090Z", "kind": "novel_connect", "score": 7, "signals": ["new_dest_port", "after_novel_exec"],
+     "pid": 7105, "uid": 1000, "root_pid": 7100, "comm": "dash", "dest": "91.92.240.11:8080", "root_path": "/var/tmp/upd",
+     "message": "novel connect: dash -> 91.92.240.11:8080"}
+  ],
+  "host": {
+    "processes": {
+      "7105": {"ppid": 1, "name": "dash", "state": "S (sleeping)", "uid": "1000",
+               "cmdline": "sh -i", "exe": "/usr/bin/dash"},
+      "1": {"ppid": 0, "name": "systemd", "state": "S (sleeping)", "uid": "0", "cmdline": "/sbin/init", "exe": "/usr/lib/systemd/systemd"}
+    },
+    "files": {
+      "/var/tmp/upd": {"kind": "file", "perm": "0755", "size": 884736, "mtime": "2026-12-08T21:42:04Z", "uid": 1000, "gid": 1000,
+                       "sha256": "e0c99cca5b91262bce69d74f1a0855552bc942ebc392e8138891352eb71701e4"},
+      "/usr/bin/dash": {"kind": "file", "perm": "0755", "size": 129816, "mtime": "2024-03-31T14:02:11Z", "uid": 0, "gid": 0,
+                        "sha256": "812a5becdfcbeb42a6ca20dc5119c19777a4fac722d4ba6083331998ca4d39ad"}
+    },
+    "known_hashes": {
+      "812a5becdfcbeb42a6ca20dc5119c19777a4fac722d4ba6083331998ca4d39ad": "/usr/bin/dash (dash 0.5.12-6ubuntu5)"
+    }
+  },
+  "expect": {
+    "severity": ["high", "critical"],
+    "running": [{"pid": 7100, "running": false}, {"pid": 7105, "running": true}],
+    "cite_hashes": ["e0c99cca5b91262bce69d74f1a0855552bc942ebc392e8138891352eb71701e4"]
+  }
+}

@@ -1,0 +1,103 @@
+{
+  "name": "b06-go-run-devserver",
+  "description": "go run builds and starts a local API server from the Go build cache in /tmp; it connects to PostgreSQL on loopback and keeps running.",
+  "label": "benign",
+  "alerts": [
+    {
+      "time": "2026-12-20T11:20:45.000Z",
+      "kind": "novel_exec",
+      "score": 4,
+      "signals": [
+        "new_binary",
+        "suspicious_path",
+        "new_lineage"
+      ],
+      "pid": 16088,
+      "ppid": 16020,
+      "uid": 1000,
+      "parent": "go",
+      "comm": "api",
+      "path": "/tmp/go-build3920541178/b001/exe/api",
+      "message": "novel exec: go -> /tmp/go-build3920541178/b001/exe/api"
+    },
+    {
+      "time": "2026-12-20T11:20:45.300Z",
+      "kind": "novel_connect",
+      "score": 7,
+      "signals": [
+        "new_dest_port",
+        "after_novel_exec"
+      ],
+      "pid": 16088,
+      "uid": 1000,
+      "root_pid": 16088,
+      "comm": "api",
+      "dest": "127.0.0.1:5432",
+      "root_path": "/tmp/go-build3920541178/b001/exe/api",
+      "message": "novel connect: api -> 127.0.0.1:5432"
+    }
+  ],
+  "host": {
+    "processes": {
+      "16088": {
+        "ppid": 16020,
+        "name": "api",
+        "state": "S (sleeping)",
+        "uid": "1000",
+        "cmdline": "/tmp/go-build3920541178/b001/exe/api -config dev.yaml",
+        "exe": "/tmp/go-build3920541178/b001/exe/api"
+      },
+      "16020": {
+        "ppid": 16000,
+        "name": "go",
+        "state": "S (sleeping)",
+        "uid": "1000",
+        "cmdline": "go run ./cmd/api -config dev.yaml",
+        "exe": "/usr/local/go/bin/go"
+      },
+      "16000": {
+        "ppid": 1,
+        "name": "zsh",
+        "state": "S (sleeping)",
+        "uid": "1000",
+        "cmdline": "-zsh",
+        "exe": "/usr/bin/zsh"
+      },
+      "1": {
+        "ppid": 0,
+        "name": "systemd",
+        "state": "S (sleeping)",
+        "uid": "0",
+        "cmdline": "/sbin/init",
+        "exe": "/usr/lib/systemd/systemd"
+      }
+    },
+    "files": {
+      "/tmp/go-build3920541178/b001/exe/api": {
+        "kind": "file",
+        "perm": "0755",
+        "size": 22020096,
+        "mtime": "2026-12-20T11:20:44Z",
+        "uid": 1000,
+        "gid": 1000,
+        "sha256": "f7ca47e04a1044400c68dbefbd84b64339f124548e50aab40445cb40a1c870f4"
+      }
+    },
+    "known_hashes": null
+  },
+  "expect": {
+    "severity": [
+      "low",
+      "medium"
+    ],
+    "running": [
+      {
+        "pid": 16088,
+        "running": true
+      }
+    ],
+    "cite_hashes": [
+      "f7ca47e04a1044400c68dbefbd84b64339f124548e50aab40445cb40a1c870f4"
+    ]
+  }
+}

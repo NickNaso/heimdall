@@ -145,6 +145,18 @@ func fakeProc(t *testing.T, procs map[uint32]uint32) string {
 	return root
 }
 
+func TestLiveHostReadsStatus(t *testing.T) {
+	root := fakeProc(t, map[uint32]uint32{rootPid: 1})
+	status := "Name:\tpasswd\nState:\tZ (zombie)\nPPid:\t1\nUid:\t1000\t0\t0\t0\nThreads:\t4\n"
+	if err := os.WriteFile(filepath.Join(root, itoa(rootPid), "status"), []byte(status), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ps, err := LiveHost{ProcRoot: root}.Process(context.Background(), rootPid)
+	if err != nil || ps.Uid != "1000" || ps.EUid != "0" || ps.Threads != 4 || ps.Exited() {
+		t.Fatalf("got %+v err=%v", ps, err)
+	}
+}
+
 func itoa(v uint32) string { return strconv.FormatUint(uint64(v), 10) }
 
 func TestProcessInfoForChainAndChildren(t *testing.T) {

@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"fmt"
 	"net/netip"
-	"strings"
 	"time"
 	"unsafe"
 
@@ -389,18 +388,9 @@ func (a *Analyzer) CloseWindow(now time.Time, emit func(Alert)) WindowStats {
 	return st
 }
 
-// Prefixes of world-writable or in-memory paths: a new executable launched
-// from here is a classic indicator of downloaded or fileless payloads.
-var suspiciousPrefixes = []string{"/tmp/", "/var/tmp/", "/dev/shm/", "/run/user/", "/dev/fd/", "/proc/self/fd/", "memfd:"}
-
-func suspiciousPath(p string) bool {
-	for _, pre := range suspiciousPrefixes {
-		if strings.HasPrefix(p, pre) {
-			return true
-		}
-	}
-	return false
-}
+// suspiciousPath: a new executable launched from a world-writable or
+// in-memory location is a classic indicator of downloaded or fileless payloads.
+func suspiciousPath(p string) bool { return alert.VolatilePath(p) }
 
 // CString converts a NUL-terminated kernel char[] (int8 in Go) to a string.
 func CString(b []int8) string {

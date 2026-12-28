@@ -3,15 +3,14 @@
 package explain
 
 import (
-	"fmt"
 	"io/fs"
 	"syscall"
 )
 
-// ownerOf reports the file's uid and gid, when available.
-func ownerOf(fi fs.FileInfo) string {
+// ownerIDs reports the file's uid and gid, when available.
+func ownerIDs(fi fs.FileInfo) (uid, gid uint32, ok bool) {
 	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
-		return fmt.Sprintf(" uid=%d gid=%d", st.Uid, st.Gid)
+		return st.Uid, st.Gid, true
 	}
-	return ""
+	return 0, 0, false
 }

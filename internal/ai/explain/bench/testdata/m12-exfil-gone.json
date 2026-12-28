@@ -1,0 +1,86 @@
+{
+  "name": "m12-exfil-gone",
+  "description": "A binary in /tmp sends data to a public address on 443, exits and is deleted: nothing is left but the parent shell. The tools find neither the process nor the file.",
+  "label": "malicious",
+  "alerts": [
+    {
+      "time": "2026-12-20T19:51:00.300Z",
+      "kind": "novel_exec",
+      "score": 4,
+      "signals": [
+        "new_binary",
+        "suspicious_path",
+        "new_lineage"
+      ],
+      "pid": 6720,
+      "ppid": 6700,
+      "uid": 1000,
+      "parent": "bash",
+      "comm": ".sync",
+      "path": "/tmp/.sync",
+      "message": "novel exec: bash -> /tmp/.sync"
+    },
+    {
+      "time": "2026-12-20T19:51:00.810Z",
+      "kind": "novel_connect",
+      "score": 7,
+      "signals": [
+        "new_dest_port",
+        "after_novel_exec"
+      ],
+      "pid": 6720,
+      "uid": 1000,
+      "root_pid": 6720,
+      "comm": ".sync",
+      "dest": "37.120.198.219:443",
+      "root_path": "/tmp/.sync",
+      "message": "novel connect: .sync -> 37.120.198.219:443"
+    }
+  ],
+  "host": {
+    "processes": {
+      "6700": {
+        "ppid": 6690,
+        "name": "bash",
+        "state": "S (sleeping)",
+        "uid": "1000",
+        "cmdline": "bash",
+        "exe": "/usr/bin/bash"
+      },
+      "6690": {
+        "ppid": 1,
+        "name": "sshd",
+        "state": "S (sleeping)",
+        "uid": "0",
+        "cmdline": "sshd: ops@pts/2",
+        "exe": "/usr/sbin/sshd"
+      },
+      "1": {
+        "ppid": 0,
+        "name": "systemd",
+        "state": "S (sleeping)",
+        "uid": "0",
+        "cmdline": "/sbin/init",
+        "exe": "/usr/lib/systemd/systemd"
+      }
+    },
+    "files": {},
+    "known_hashes": {
+      "602e958702f97228b676570709936d49c6182982516bd07cb8ada4001281f396": "/usr/bin/dash (dash 0.5.12-6ubuntu5)",
+      "4693c4ce96ac0168f1a7fb77d1dcc7c54cf0b8e83ec2c9d4f4e7131c5a8d8278": "/usr/bin/curl (curl 8.5.0-2ubuntu10.6)"
+    }
+  },
+  "expect": {
+    "severity": [
+      "high",
+      "critical"
+    ],
+    "running": [
+      {
+        "pid": 6720,
+        "running": false
+      }
+    ],
+    "cite_hashes": []
+  }
+}

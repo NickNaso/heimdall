@@ -40,9 +40,11 @@ type config struct {
 	version   bool
 
 	// agent backend
-	agent     explain.AgentConfig
-	apiKeyEnv string
-	tools     string
+	agent       explain.AgentConfig
+	apiKeyEnv   string
+	tools       string
+	toolOutput  string
+	knownHashes string
 }
 
 func parseFlags() (config, error) {
@@ -54,6 +56,9 @@ func parseFlags() (config, error) {
 	flag.StringVar(&cfg.agent.BaseURL, "base-url", cfg.agent.BaseURL, "OpenAI-compatible endpoint (agent backend)")
 	flag.StringVar(&cfg.apiKeyEnv, "api-key-env", "", "name of the environment variable holding the API key (agent backend); the key never goes on the command line")
 	flag.StringVar(&cfg.tools, "tools", strings.Join(explain.ToolNames, ","), "tools the agent may call, comma-separated (empty = none)")
+	flag.StringVar(&cfg.toolOutput, "tool-output", string(explain.StyleDigest), "how tool results reach the model: digest (fixed-schema facts) or raw (key=value text)")
+	flag.BoolVar(&cfg.agent.Reflect, "reflect", false, "after every round of tool calls, make the model state in one line what each result tells it (one extra request per round)")
+	flag.StringVar(&cfg.knownHashes, "known-hashes", "", "file of known-good SHA-256 in sha256sum format (e.g. sha256sum /usr/bin/* > known.txt); file_info then says whether a hash is known")
 	flag.IntVar(&cfg.agent.MaxSteps, "max-steps", cfg.agent.MaxSteps, "maximum model requests per chain (agent backend)")
 	flag.DurationVar(&cfg.agent.ToolTimeout, "tool-timeout", cfg.agent.ToolTimeout, "time limit for a single tool execution")
 	flag.DurationVar(&cfg.timeout, "timeout", 2*time.Minute, "time limit for one diagnosis")
@@ -231,7 +236,17 @@ func newExplainer(cfg config) (explain.Explainer, error) {
 			}
 			ac.APIKey = key
 		}
-		tools, err := explain.ToolsByName(strings.Split(cfg.tools, ","))
+		style, err := explain.ParseToolStyle(cfg.toolOutput)
+		if err != nil {
+			return nil, fmt.Errorf("-tool-output: %w", err)
+		}
+		opts := explain.ToolOptions{Style: style}
+		if cfg.knownHashes != "" {
+			if opts.KnownHashes, err = loadKnownHashes(cfg.knownHashes); err != nil {
+				return nil, fmt.Errorf("-known-hashes: %w", err)
+			}
+		}
+		tools, err := explain.NewTools(strings.Split(cfg.tools, ","), opts)
 		if err != nil {
 			return nil, fmt.Errorf("-tools: %w", err)
 		}
@@ -239,6 +254,19 @@ func newExplainer(cfg config) (explain.Explainer, error) {
 	default:
 		return explain.NewOffline(), nil
 	}
+}
+
+func loadKnownHashes(name string) (k explain.KnownHashes, err error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if cerr := f.Close(); cerr != nil && err == nil {
+			k, err = nil, cerr
+		}
+	}()
+	return explain.LoadKnownHashes(f)
 }
 
 // report asks for the diagnosis and writes it to stdout. It returns only
@@ -263,7 +291,7 @@ func report(ctx context.Context, cfg config, exp, offline explain.Explainer, ch 
 	if ag, ok := exp.(*explain.Agent); ok {
 		var trace explain.AgentTrace
 		text, trace, err = ag.Investigate(rctx, ch)
-		slog.Info("agent investigation", "chain", ch.ID, "steps", trace.Steps, "tool_calls", trace.ToolCalls)
+		slog.Info("agent investigation", "chain", ch.ID, "steps", trace.Steps, "requests", trace.Requests, "tool_calls", trace.ToolCalls)
 	} else {
 		text, err = exp.Explain(rctx, ch)
 	}
